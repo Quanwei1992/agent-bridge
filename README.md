@@ -380,6 +380,10 @@ Reinstall/update tunnel-client:
 agb tunnel install --force
 ```
 
+### Tunnel UI Shows `Ready: startup catalog pending`
+
+The local MCP probe is being sent through a global proxy. Agent Bridge only proxies control-plane traffic; if you run `tunnel-client` manually, use `--control-plane.http-proxy`, not global `--http-proxy` / `TUNNEL_CLIENT_HTTP_PROXY`.
+
 ### `/mcp` Returns 401
 
 Bridge has a local token configured, but `tunnel-client` did not send the header. Run `agb start` again so Bridge injects it automatically; do not manually enter the token in ChatGPT.

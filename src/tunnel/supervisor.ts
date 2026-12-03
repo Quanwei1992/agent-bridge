@@ -122,10 +122,26 @@ export class TunnelSupervisor {
     env.CONTROL_PLANE_API_KEY = this.config.runtimeKey;
     env.MCP_SERVER_URL = mcpUrl;
 
+    // Only the control plane needs the proxy. The MCP channel is a loopback
+    // connection to this Bridge; a global tunnel-client proxy would send
+    // 127.0.0.1 requests through the proxy and block the startup probe.
+    delete env.TUNNEL_CLIENT_HTTP_PROXY;
+    delete env.tunnel_client_http_proxy;
+    delete env.MCP_HTTP_PROXY;
+    delete env.mcp_http_proxy;
     if (this.config.proxy.length > 0) {
       env.CONTROL_PLANE_HTTP_PROXY = this.config.proxy;
-      env.TUNNEL_CLIENT_HTTP_PROXY = this.config.proxy;
     }
+
+    const noProxy = new Set(
+      `${env.NO_PROXY ?? ""},${env.no_proxy ?? ""}`
+        .split(",")
+        .map((value) => value.trim())
+        .filter((value) => value.length > 0),
+    );
+    for (const host of ["127.0.0.1", "localhost", "::1"]) noProxy.add(host);
+    env.NO_PROXY = [...noProxy].join(",");
+    env.no_proxy = env.NO_PROXY;
 
     if (this.authTokenEnv !== undefined && (env[this.authTokenEnv] ?? "").length > 0) {
       const header = `X-Agent-Bridge-Token: env:${this.authTokenEnv}`;

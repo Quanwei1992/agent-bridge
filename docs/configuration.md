@@ -239,7 +239,7 @@ Key behavior:
 | `tunnelId` | string | `""` | Secure MCP Tunnel ID, maximum 512 characters. |
 | `runtimeKey` | string | `""` | Plaintext runtime key, maximum 8192 characters. `start` passes it to `tunnel-client` via the child-process environment; it does not enter logs/health/MCP output. |
 | `command` | string | `tunnel-client` | The `tunnel-client` executable. `setup` uses/downloads it to `%APPDATA%\agent-bridge\bin` and writes this field; it no longer probes existing paths such as `D:\Tools`. Do not point at a `.cmd` shim; do not add `run` yourself, because `start` executes `tunnel-client run`. |
-| `proxy` | string | `""` | Optional HTTP(S) proxy; `start` sets it as `CONTROL_PLANE_HTTP_PROXY` and `TUNNEL_CLIENT_HTTP_PROXY`. |
+| `proxy` | string | `""` | Optional HTTP(S) proxy for control-plane traffic; `start` sets it as `CONTROL_PLANE_HTTP_PROXY`. The local MCP channel stays direct so the startup probe does not go through the proxy. |
 
 Health states: `disabled` when `tunnel.enabled=false`; starting/running/abnormal exit are `starting` / `running` / `failed` / `stopped`. `start` prints the tunnel state after startup.
 

@@ -112,7 +112,7 @@ Notes:
 - When `tunnel.enabled=true`, `start` launches `tunnel-client`; `--local` still starts only Bridge.
 - `tunnel.runtimeKey` is a plaintext local secret. It is only suitable for single-user local use; do not commit or share `config.json`.
 - `tunnel.command` must be an executable file, not an npm-generated `.cmd` shim; do not add `run` yourself, because Bridge executes `tunnel-client run --health.listen-addr 127.0.0.1:0`.
-- When `tunnel.proxy` is non-empty, `start` sets `CONTROL_PLANE_HTTP_PROXY` and `TUNNEL_CLIENT_HTTP_PROXY`.
+- When `tunnel.proxy` is non-empty, `start` sets `CONTROL_PLANE_HTTP_PROXY` only. The local MCP channel (`127.0.0.1`) stays direct; sending it through a global `TUNNEL_CLIENT_HTTP_PROXY` would block the startup probe.
 - You do not need to set variables such as `CONTROL_PLANE_API_KEY`, `CONTROL_PLANE_TUNNEL_ID`, or `MCP_SERVER_URL` manually; Bridge sets them internally when launching the child process.
 
 ## 3. Status After Start
@@ -200,9 +200,10 @@ Agent tasks are asynchronous: `agent_run` immediately returns a task id, and `ag
 | `TUNNEL_CONFIG_MISSING` | Tunnel ID or runtime key is empty | Run `agent-bridge setup` |
 | Tunnel state `failed` | Wrong key/tunnel ID, network/proxy, insufficient permissions | Check Platform permissions, tunnel ID, proxy, and CA |
 | `Tunnel: running` but ChatGPT creation/probing fails | The child process is alive, but the control-plane poll fails (commonly 403/network errors) | Open `Tunnel UI` or `/health/control-plane`; check the proxy and the runtime key's Tunnels **Read + Use** |
+| `Ready: startup catalog pending` / local MCP probe hangs | A global proxy is applied to the local MCP channel | Use `tunnel.proxy`; Bridge only sets `CONTROL_PLANE_HTTP_PROXY`. If running `tunnel-client` manually, use `--control-plane.http-proxy`, not global `--http-proxy` |
 | `/mcp` 401 | Bridge has a local token configured, but `tunnel-client` does not send the header | Run `start` again; Bridge injects it automatically |
 | `/mcp` 403 | Host/Origin mismatch | Keep `MCP_SERVER_URL=http://127.0.0.1:8765/mcp`; do not relax `allowedHosts` |
-| 407 | Corporate proxy | Configure `tunnel.proxy` or `CONTROL_PLANE_HTTP_PROXY` / `TUNNEL_CLIENT_HTTP_PROXY` |
+| 407 | Corporate proxy | Configure `tunnel.proxy` or `CONTROL_PLANE_HTTP_PROXY`; do not proxy the loopback MCP channel |
 | ChatGPT cannot find tools | Tunnel not running, ChatGPT workspace not linked, propagation delay | Call `tools/list` locally first, then check Tunnel status |
 
 Do not use `tunnel-client --log.http-raw-unsafe`; it may log complete MCP payloads, Authorization headers, tokens, and file contents.

@@ -16,7 +16,12 @@ if (output) {
     runtimeKey: process.env.CONTROL_PLANE_API_KEY,
     mcpServerUrl: process.env.MCP_SERVER_URL,
     extraHeaders: process.env.MCP_EXTRA_HEADERS,
-    discoveryHeaders: process.env.MCP_DISCOVERY_EXTRA_HEADERS
+    discoveryHeaders: process.env.MCP_DISCOVERY_EXTRA_HEADERS,
+    controlPlaneProxy: process.env.CONTROL_PLANE_HTTP_PROXY,
+    tunnelClientProxy: process.env.TUNNEL_CLIENT_HTTP_PROXY,
+    mcpProxy: process.env.MCP_HTTP_PROXY,
+    noProxy: process.env.NO_PROXY,
+    noProxyLower: process.env.no_proxy
   }));
 }
 const healthUrlIndex = process.argv.indexOf("--health.url-file");
@@ -93,6 +98,45 @@ describe("TunnelSupervisor", () => {
     await supervisor.stop();
     expect(supervisor.status().state).toBe("stopped");
     expect(JSON.stringify(supervisor.status())).not.toContain("runtime-test");
+  });
+
+  it("proxies only the control plane and keeps loopback MCP off the proxy", async () => {
+    const { script, output } = await fixture();
+    const config = {
+      ...createDefaultConfig().tunnel,
+      enabled: true,
+      tunnelId: "tunnel-test",
+      runtimeKey: "runtime-test",
+      command: process.execPath,
+      proxy: "http://proxy.example:3128",
+    };
+    const supervisor = new TunnelSupervisor({
+      config,
+      command: process.execPath,
+      args: [script],
+      env: {
+        ...process.env,
+        FAKE_TUNNEL_OUTPUT: output,
+        TUNNEL_CLIENT_HTTP_PROXY: "http://inherited.example:3128",
+        MCP_HTTP_PROXY: "http://inherited.example:3128",
+        NO_PROXY: "internal.example",
+      },
+    });
+
+    await supervisor.start("http://127.0.0.1:8765/mcp");
+    await waitForFile(output);
+
+    const env = JSON.parse(await readFile(output, "utf8")) as Record<string, string | undefined>;
+    expect(env.controlPlaneProxy).toBe("http://proxy.example:3128");
+    expect(env.tunnelClientProxy).toBeUndefined();
+    expect(env.mcpProxy).toBeUndefined();
+    expect(env.noProxy).toContain("127.0.0.1");
+    expect(env.noProxy).toContain("localhost");
+    expect(env.noProxy).toContain("::1");
+    expect(env.noProxy).toContain("internal.example");
+    expect(env.noProxyLower).toBe(env.noProxy);
+
+    await supervisor.stop();
   });
 
   it("exposes the tunnel UI URL written by tunnel-client", async () => {
