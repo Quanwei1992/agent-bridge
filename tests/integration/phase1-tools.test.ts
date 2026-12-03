@@ -357,7 +357,9 @@ beforeAll(async () => {
     ...parsedConfig,
     server: { ...parsedConfig.server, port: 0 },
   };
-  const services = createBridgeServices(config, silentLogger);
+  const services = createBridgeServices(config, silentLogger, undefined, {
+    dataDir: join(parentDirectory, "data"),
+  });
 
   running = await startBridgeServer({ config, env: {}, logger: silentLogger, services });
   client = new Client(

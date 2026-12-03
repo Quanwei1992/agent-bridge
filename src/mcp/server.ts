@@ -5,6 +5,8 @@ import { registerAgentTools } from "./tools/agents.js";
 import { registerBridgeHealthTool } from "./tools/bridge-health.js";
 import { registerFileTools } from "./tools/filesystem.js";
 import { registerGitTools } from "./tools/git.js";
+import { registerSessionTools } from "./tools/sessions.js";
+import { registerTaskTools } from "./tools/tasks.js";
 import { registerWorkspaceTools } from "./tools/workspace.js";
 
 export const MAX_TOOL_INPUT_ELEMENTS = 10_000;
@@ -27,6 +29,8 @@ export function createBridgeMcpServer(services: BridgeServices): McpServer {
   registerFileTools(server, services);
   registerGitTools(server, services);
   registerAgentTools(server, services);
+  registerTaskTools(server, services);
+  registerSessionTools(server, services);
   return server;
 }
 

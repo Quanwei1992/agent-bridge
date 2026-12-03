@@ -70,6 +70,8 @@ async function setup(options: {
   return { root, manager, adapter };
 }
 
+const TERMINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out", "interrupted"]);
+
 async function waitForTerminal(
   manager: TaskManager,
   taskId: string,
@@ -78,7 +80,7 @@ async function waitForTerminal(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const snapshot = manager.status(taskId);
-    if (snapshot.status !== "running") return snapshot;
+    if (TERMINAL_STATUSES.has(snapshot.status)) return snapshot;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   throw new Error("task did not finish in time");
@@ -136,16 +138,18 @@ describe("TaskManager", () => {
     ).rejects.toMatchObject({ code: "AGENT_DISABLED" });
   });
 
-  it("rejects a second task while the concurrency slot is busy", async () => {
+  it("queues a second task and runs it after the first one finishes", async () => {
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    const prompts: string[] = [];
 
     const { manager } = await setup({
-      handler: async () => {
-        await gate;
-        return { text: "done", toolsUsed: [], durationMs: 1 };
+      handler: async (request) => {
+        prompts.push(request.prompt);
+        if (prompts.length === 1) await gate;
+        return { text: `done:${request.prompt}`, toolsUsed: [], durationMs: 1 };
       },
     });
 
@@ -154,13 +158,25 @@ describe("TaskManager", () => {
       agentId: "mock",
       prompt: "first",
     });
+    expect(first.status).toBe("running");
 
-    await expect(
-      manager.submit({ workspaceId: "test", agentId: "mock", prompt: "second" }),
-    ).rejects.toMatchObject({ code: "AGENT_BUSY" });
+    const second = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "second",
+    });
+    expect(second.status).toBe("queued");
+    expect(second.queuedAt).toBeTypeOf("string");
+    const startedBy = Date.now() + 1_000;
+    while (prompts.length === 0 && Date.now() < startedBy) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(prompts).toEqual(["first"]);
 
     release?.();
-    await waitForTerminal(manager, first.taskId);
+    expect((await waitForTerminal(manager, first.taskId)).status).toBe("succeeded");
+    expect((await waitForTerminal(manager, second.taskId)).status).toBe("succeeded");
+    expect(prompts).toEqual(["first", "second"]);
   });
 
   it("cancels a running task", async () => {
@@ -182,9 +198,47 @@ describe("TaskManager", () => {
     });
     const cancelled = manager.cancel(submitted.taskId);
     expect(cancelled.cancelRequested).toBe(true);
+    expect(cancelled.status).toBe("cancelling");
 
     const finished = await waitForTerminal(manager, submitted.taskId);
     expect(finished.status).toBe("cancelled");
+  });
+
+  it("cancels a queued task without running it", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prompts: string[] = [];
+
+    const { manager } = await setup({
+      handler: async (request) => {
+        prompts.push(request.prompt);
+        await gate;
+        return { text: "done", toolsUsed: [], durationMs: 1 };
+      },
+    });
+
+    const first = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "first",
+    });
+    const second = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "second",
+    });
+    expect(second.status).toBe("queued");
+
+    const cancelled = manager.cancel(second.taskId);
+    expect(cancelled.status).toBe("cancelled");
+    expect(cancelled.cancelRequested).toBe(true);
+
+    release?.();
+    await waitForTerminal(manager, first.taskId);
+    expect(manager.status(second.taskId).status).toBe("cancelled");
+    expect(prompts).toEqual(["first"]);
   });
 
   it("records adapter failures without leaking paths", async () => {
@@ -225,6 +279,111 @@ describe("TaskManager", () => {
 
     expect(finished.outputTruncated).toBe(true);
     expect(Buffer.byteLength(finished.output, "utf8")).toBeLessThanOrEqual(16);
+  });
+
+  it("replays an idempotent request and rejects a conflicting one", async () => {
+    let calls = 0;
+    const { manager } = await setup({
+      handler: async () => {
+        calls += 1;
+        return { text: "done", toolsUsed: [], durationMs: 1 };
+      },
+    });
+
+    const first = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "same request",
+      idempotencyKey: "retry-1",
+    });
+    await waitForTerminal(manager, first.taskId);
+
+    const replay = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "same request",
+      idempotencyKey: "retry-1",
+    });
+    expect(replay.taskId).toBe(first.taskId);
+    expect(replay.status).toBe("succeeded");
+    expect(calls).toBe(1);
+
+    await expect(
+      manager.submit({
+        workspaceId: "test",
+        agentId: "mock",
+        prompt: "different request",
+        idempotencyKey: "retry-1",
+      }),
+    ).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  });
+
+  it("exposes bounded logs and a result without the prompt", async () => {
+    const { manager } = await setup({
+      handler: async (request) => {
+        request.onEvent?.({ type: "text", text: "hello " });
+        request.onEvent?.({ type: "text", text: "world" });
+        request.onEvent?.({ type: "tool", name: "read" });
+        return { text: "hello world", toolsUsed: ["read"], durationMs: 7 };
+      },
+    });
+
+    const submitted = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "private-log-prompt",
+    });
+    const finished = await waitForTerminal(manager, submitted.taskId);
+    expect(finished.status).toBe("succeeded");
+
+    const logs = manager.logs(submitted.taskId);
+    expect(logs.map((entry) => entry.type)).toEqual([
+      "lifecycle",
+      "lifecycle",
+      "text",
+      "text",
+      "tool",
+      "lifecycle",
+    ]);
+    expect(JSON.stringify(logs)).not.toContain("private-log-prompt");
+
+    const afterFirst = manager.logs(submitted.taskId, {
+      afterSeq: logs[0]?.sequence ?? 0,
+      limit: 2,
+    });
+    expect(afterFirst).toHaveLength(2);
+    expect(afterFirst[0]?.sequence).toBe((logs[0]?.sequence ?? 0) + 1);
+
+    const result = manager.result(submitted.taskId);
+    expect(result).toMatchObject({
+      status: "succeeded",
+      output: "hello world",
+      toolsUsed: ["read"],
+      durationMs: 7,
+    });
+    expect(JSON.stringify(result)).not.toContain("private-log-prompt");
+    await expect(manager.retry(submitted.taskId)).rejects.toMatchObject({
+      code: "TASK_NOT_RETRYABLE",
+    });
+  });
+
+  it("maps agent timeouts to timed_out", async () => {
+    const { manager } = await setup({
+      handler: async () => {
+        throw new BridgeError("timed out", { code: "AGENT_TIMEOUT" });
+      },
+    });
+
+    const submitted = await manager.submit({
+      workspaceId: "test",
+      agentId: "mock",
+      prompt: "timeout",
+    });
+    const finished = await waitForTerminal(manager, submitted.taskId);
+    expect(finished).toMatchObject({
+      status: "timed_out",
+      error: { code: "AGENT_TIMEOUT" },
+    });
   });
 
   it("rejects unknown task ids and shuts down running work", async () => {

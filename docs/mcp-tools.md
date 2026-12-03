@@ -1,6 +1,6 @@
-# MCP Tools (v0.3.0)
+# MCP Tools (v0.4.0)
 
-Agent Bridge 0.3.0 registers **23 tools**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, and 4 Agent tools. There are no MCP resources, prompts, sampling, or elicitation. Tool schema JSON currently measures approximately **50.7 KB** for the 23 tools; an earlier 35 KB target is **not met**, and no further module gating exists yet.
+Agent Bridge 0.4.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six session tools are also registered, for **33 total**; when the Agent is disabled, the session tools are absent from `tools/list`. There are no MCP resources, prompts, sampling, or elicitation. Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**; an earlier 35 KB target is **not met**, and no module gating exists beyond the session tools.
 
 All path parameters must be **workspace-relative paths**; MCP success/error output from file/Git/context tools must not contain absolute host paths. Agent output replaces known workspace roots, but model-generated content must still be treated as untrusted data.
 
@@ -14,7 +14,7 @@ All path parameters must be **workspace-relative paths**; MCP success/error outp
 | 2025-era clients | Stateless compatibility |
 | Health endpoint | `GET/HEAD http://127.0.0.1:8765/health` |
 | Authentication | Optional `X-Agent-Bridge-Token` (when the `authTokenEnv` environment variable exists) |
-| Tool count | 23 |
+| Tool count | 27 default; 33 when `agents.opencode.enabled=true` |
 
 The server creates a new `McpServer` for every HTTP request; tool calls themselves are stateless. The SDK's `maxToolInputElements` is 10,000, limiting the total number of array elements and object members in `arguments` of a single `tools/call`.
 
@@ -132,7 +132,7 @@ To complete an approval-gated operation: review/approve locally with the `agent-
 | `GIT_OUTPUT_TOO_LARGE` | Git output exceeds the configured limit |
 | `AGENT_NOT_FOUND` | `agentId` is not registered |
 | `AGENT_DISABLED` | The adapter exists but `enabled=false` |
-| `AGENT_BUSY` | `maxConcurrent` or the task limit has been reached |
+| `AGENT_BUSY` | The in-memory `maxTasks` limit has been reached and no terminal task can be evicted; concurrency saturation queues instead |
 | `AGENT_SHUTDOWN` | The service is shutting down and cannot accept new tasks |
 | `AGENT_COMMAND_NOT_FOUND` | `agents.opencode.command` cannot be found |
 | `AGENT_START_FAILED` | Agent process failed to start |
@@ -141,12 +141,26 @@ To complete an approval-gated operation: review/approve locally with the `agent-
 | `AGENT_OUTPUT_LIMIT` | Text or raw event stream exceeded the limit |
 | `AGENT_CANCELLED` | Task was cancelled |
 | `AGENT_FAILED` | Agent exited non-zero or another failure occurred |
-| `TASK_NOT_FOUND` | Task id does not exist (or has been evicted) |
+| `TASK_NOT_FOUND` | Task id does not exist (or has been evicted from memory) |
+| `TASK_NOT_RETRYABLE` | `TaskManager.retry` is not exposed as an MCP tool; agent prompts are not stored, so agent tasks cannot be retried |
+| `TASK_INTERRUPTED` | Recovered task error: the service restarted while the task was active; no automatic retry |
+| `TASK_CURSOR_INVALID` | `task_list` cursor is invalid or corrupt |
+| `TASK_STORE_CONFLICT` | A task record already exists (store-level conflict) |
+| `TASK_STORE_ERROR` | Task store operation failed internally; usually logged during initialization/recovery rather than returned by read tools |
+| `TASK_STORE_CORRUPT` | A task record is unreadable/invalid; skipped during list or reported by direct store reads |
+| `IDEMPOTENCY_CONFLICT` | An idempotency key was reused with a different request |
+| `SESSION_NOT_FOUND` | Session id is unknown or malformed |
+| `SESSION_CLOSED` | The session is closed |
+| `SESSION_BUSY` | The session already has an active task |
+| `SESSION_INVALID` | Invalid session input (mode, title, workspace/agent id, limit, or cursor); malformed session ids are schema-rejected or return `SESSION_NOT_FOUND` |
+| `SESSION_RECOVERY_FAILED` | Session state could not be reconciled and mutations are blocked |
+| `SESSION_CORRUPT` | A session record is unreadable/invalid; skipped during load/list |
+| `SESSION_STORE_ERROR` | Session store write/update failed (create/prompt/close may surface it) |
 | `INTERNAL_ERROR` | Unexpected exception (response contains no details) |
 
 ### 1.4 Annotations
 
-Read-only tools (18, including `bridge_health`, `workspace_status`, `workspace_context`, `git_show`, `git_branch_list`, `agent_list`, and `agent_task_status`):
+Read-only tools (21 of the default 27; 24 of 33 with sessions), including `bridge_health`, `workspace_status`, `workspace_context`, `git_show`, `git_branch_list`, `agent_list`, `agent_task_status`, `task_list`, `task_logs`, `task_result`, `agent_session_list`, `agent_session_info`, and `agent_session_messages`:
 
 ```json
 {
@@ -179,7 +193,7 @@ File-writing tools (`file_write`, `file_patch`, `file_apply_changes`):
 }
 ```
 
-`agent_task_cancel`:
+`agent_task_cancel` and `task_cancel`:
 
 ```json
 {
@@ -190,21 +204,51 @@ File-writing tools (`file_write`, `file_patch`, `file_apply_changes`):
 }
 ```
 
-`destructiveHint: true` means files may be overwritten, moved, or soft-deleted, or a local Agent operation may be triggered. `agent_run`'s `openWorldHint: true` means it invokes the local Agent and its model provider.
+`agent_session_create`:
+
+```json
+{
+  "readOnlyHint": false,
+  "destructiveHint": false,
+  "idempotentHint": false,
+  "openWorldHint": false
+}
+```
+
+`agent_session_close`:
+
+```json
+{
+  "readOnlyHint": false,
+  "destructiveHint": false,
+  "idempotentHint": true,
+  "openWorldHint": false
+}
+```
+
+`agent_session_prompt` uses the `agent_run` annotation: `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: true`.
+
+`destructiveHint: true` means files may be overwritten, moved, or soft-deleted, or a local Agent operation may be triggered. `agent_run`/`agent_session_prompt` `openWorldHint: true` means they invoke the local Agent and its model provider. Task/session read tools are non-destructive and do not require a workspace permission; their ids are bearer handles.
 
 ### 1.5 Permissions and Paths
 
 | Tool group | Required permission |
 | --- | --- |
-| `bridge_health`, `workspace_list`, `workspace_info`, `workspace_status`, `agent_list`, `agent_task_status`, `agent_task_cancel` | None |
+| `bridge_health`, `workspace_list`, `workspace_info`, `workspace_status`, `agent_list` | None |
 | `workspace_tree`, `workspace_context`, `file_read`, `file_read_batch`, `file_find`, `file_search`, `file_stat` | `filesystem.read` |
 | `file_write`, `file_patch` | `filesystem.write` (`allow` or `approval`) |
 | `file_apply_changes` | Per change: `filesystem.write` (write/patch), `filesystem.copy`, `filesystem.move`, `filesystem.delete`; any may be `deny` or `approval` |
 | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branch_list` | `git.read` |
 | `agent_run` | `agent.plan` or `agent.build`; `approval` requires a local approval |
 | `agent_list`, `agent_task_status`, `agent_task_cancel` | None (the task id itself is the access credential) |
+| `task_list`, `task_logs`, `task_result`, `task_cancel` | None (task ids are bearer handles; there is no per-workspace permission check) |
+| `agent_session_create` | None beyond a registered/available workspace and agent; it does not check `agent.plan`/`agent.build` |
+| `agent_session_list`, `agent_session_info`, `agent_session_messages`, `agent_session_close` | None (session ids are bearer handles) |
+| `agent_session_prompt` | The session's fixed `agent.plan`/`agent.build` policy; `approval` requires a local approval |
 
 `filesystem.read`, `git.read`, and `artifact.read` are **allow/deny only**; read `approval` is rejected by the configuration schema. There is no read-approval flow.
+
+Task/session tools are **not workspace-permission-scoped**: `task_list` and `agent_session_list` can enumerate ids across workspaces, and once an id is known, the corresponding read/cancel/close tools accept it. The MCP endpoint/token is the effective access boundary. Task/session ids are bearer handles and must not be shared publicly.
 
 Path rules (all file/Git/context tools):
 
@@ -241,9 +285,19 @@ Path rules (all file/Git/context tools):
 | `git_show` | `workspaceId`, `ref`, `path`, `startLine?`, `maxLines?` | File at commit | git.read | Read-only |
 | `git_branch_list` | `workspaceId` | Local/remote/tag refs | git.read | Read-only |
 | `agent_list` | None | Adapter list | None | Read-only |
-| `agent_run` | `workspaceId`, `prompt`, `agentId?`, `mode?`, `approvalId?` | Task snapshot (running) | agent.plan/build | Agent write |
+| `agent_run` | `workspaceId`, `prompt`, `agentId?`, `mode?`, `approvalId?`, `idempotencyKey?` | Task snapshot (queued/running) | agent.plan/build | Agent write |
 | `agent_task_status` | `taskId` | Task snapshot | None | Read-only |
 | `agent_task_cancel` | `taskId` | Task snapshot | None | Agent cancel |
+| `task_list` | `workspaceId?`, `status?`, `taskType?`, `limit?`, `cursor?` | Task summaries (no output) + cursor | None | Read-only |
+| `task_logs` | `taskId`, `afterSeq?`, `limit?` | Ordered log entries + cursor | None | Read-only |
+| `task_result` | `taskId` | Structured result | None | Read-only |
+| `task_cancel` | `taskId` | Task snapshot | None | Agent cancel |
+| `agent_session_create` | `workspaceId`, `agentId?`, `title?`, `mode?` | Session summary | None | Session write |
+| `agent_session_list` | `workspaceId?` | Session summaries | None | Read-only |
+| `agent_session_info` | `sessionId` | Summary + current task + task count | None | Read-only |
+| `agent_session_prompt` | `sessionId`, `prompt`, `approvalId?` | Task snapshot | agent.plan/build | Agent write |
+| `agent_session_messages` | `sessionId`, `cursor?`, `limit?` | Task-summary page | None | Read-only |
+| `agent_session_close` | `sessionId` | Session summary | None | Session close |
 
 ## 3. `bridge_health`
 
@@ -270,7 +324,7 @@ Output fields:
 | --- | --- | --- |
 | `status` | `"ok"` | Always `ok` at present. |
 | `name` | `"agent-bridge"` | Application name. |
-| `version` | string | Currently `0.3.0`. |
+| `version` | string | Currently `0.4.0`. |
 | `uptimeSeconds` | integer >= 0 | Whole seconds since startup. |
 | `transport` | `"streamable-http"` | Fixed value. |
 | `protocol.modern` | `"2026-07-28"` | Modern protocol version. |
@@ -282,7 +336,7 @@ Output fields:
 | `runtime.bun` | string, optional | Only present under Bun. |
 | `runtime.platform` | string | Such as `win32`. |
 | `runtime.arch` | string | Such as `x64`. |
-| `capabilities` | string[] | Base: `["bridge.health","workspace","workspace.context","filesystem","filesystem.batch","filesystem.changeset","git.read","git.refs","approval.local"]`; when `agents.opencode.enabled=true`, `agent.opencode` and `agent.tasks` are appended. |
+| `capabilities` | string[] | Base: `["bridge.health","workspace","workspace.context","filesystem","filesystem.batch","filesystem.changeset","git.read","git.refs","approval.local","task.store","task.logs"]`; `approval.local` is omitted when local approvals are disabled. When `agents.opencode.enabled=true`, `agent.opencode`, `agent.tasks`, and `agent.sessions` are appended. |
 
 Example output (Node):
 
@@ -290,7 +344,7 @@ Example output (Node):
 {
   "status": "ok",
   "name": "agent-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "uptimeSeconds": 12,
   "transport": "streamable-http",
   "protocol": {
@@ -315,7 +369,9 @@ Example output (Node):
     "filesystem.changeset",
     "git.read",
     "git.refs",
-    "approval.local"
+    "approval.local",
+    "task.store",
+    "task.logs"
   ]
 }
 ```
@@ -1336,8 +1392,9 @@ Input:
 | `agentId` | string | No | `opencode` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
 | `mode` | `"plan" \| "build"` | No | configured `agents.opencode.mode` | Per-task mode; checked against `agent.plan`/`agent.build` |
 | `approvalId` | string | No | — | Local approval id when the selected mode requires approval |
+| `idempotencyKey` | string | No | — | Safe opaque key matching `^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$`; same key + same request returns the existing task, different request returns `IDEMPOTENCY_CONFLICT` |
 
-A successful output is a task snapshot, usually `running`:
+A successful output is a task snapshot, `running` when a slot is free or `queued` when it is waiting:
 
 ```json
 {
@@ -1356,7 +1413,7 @@ A successful output is a task snapshot, usually `running`:
 
 Behavior/limits:
 
-- Returns immediately without waiting for the Agent to finish; use `agent_task_status` to poll.
+- Returns immediately without waiting for the Agent to finish; use `agent_task_status` or `task_result` to poll.
 - Checks the selected mode's policy:
   - `deny` → `PERMISSION_DENIED`;
   - `approval` + no `approvalId` → creates a pending local approval and returns `APPROVAL_REQUIRED` with `details.approvalId`/`details.paramsHash`;
@@ -1364,15 +1421,16 @@ Behavior/limits:
   - `allow` → runs immediately.
 - An Agent approval is bound to workspace id, agent id, mode, and prompt hash. Changing any of those invalidates the approval.
 - When `approvals.enabled=false` or the approval service is unavailable, an approval-required Agent task returns `APPROVAL_REQUIRED`.
-- When `agents.opencode.maxConcurrent` is reached, returns `AGENT_BUSY`; there is no queue.
+- A task starts immediately when a global `agents.opencode.maxConcurrent` slot is free; otherwise it is queued FIFO as `queued`. `AGENT_BUSY` is returned only when the in-memory `maxTasks` limit is reached and no terminal record can be evicted.
+- Optional `idempotencyKey`: the same key + same request (workspace/agent/mode/session/prompt) returns the existing task; a different request returns `IDEMPOTENCY_CONFLICT`. Only the key and a request hash are persisted.
 - `plan` is read-only by default; `build` allows OpenCode to modify files and execute shell commands, and non-interactive `run` auto-approves OpenCode tools. A Bridge approval authorizes the task, not each OpenCode tool.
 - The child process uses the workspace root as cwd, but OpenCode is not an OS sandbox and may access files outside the workspace.
-- The prompt does not enter the status response and is not written to Bridge logs; OpenCode/the provider may persist the session. Bridge has no Session persistence.
-- Output contains only final text and tool names, not tool arguments/output; the workspace root is replaced with `<workspace>`.
-- Timeout, output overflow, cancellation, or provider errors return the corresponding error code; the task status becomes `failed` / `cancelled`.
-- Tasks exist only in memory, at most 100, with completed tasks evicted after 1 hour; restarts lose them.
+- The prompt does not enter the status response, task store, task logs, or Bridge logs; it is held in memory only for execution. OpenCode/the provider may persist its own session.
+- Output contains only final text and tool names, not tool arguments/output; the workspace root is replaced with `<workspace>`. Output and logs are persisted and may contain model text or prompt fragments.
+- Timeout, output overflow, cancellation, or provider errors return the corresponding error code; the task status becomes `failed` / `timed_out` / `cancelled`.
+- Tasks persist under `<dataDir>/tasks`; on restart an active task becomes `interrupted` with `TASK_INTERRUPTED` and is never retried. At most 100 in-memory records are kept, with terminal records evicted after 1 hour; this does not delete files. `task_retry` is not an MCP tool.
 
-Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `AGENT_BUSY`, `AGENT_SHUTDOWN`, `AGENT_COMMAND_NOT_FOUND`, `AGENT_START_FAILED`, `AGENT_PROVIDER_ERROR`, `AGENT_TIMEOUT`, `AGENT_OUTPUT_LIMIT`, `INVALID_ARGUMENT`.
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `AGENT_BUSY`, `AGENT_SHUTDOWN`, `AGENT_COMMAND_NOT_FOUND`, `AGENT_START_FAILED`, `AGENT_PROVIDER_ERROR`, `AGENT_TIMEOUT`, `AGENT_OUTPUT_LIMIT`, `IDEMPOTENCY_CONFLICT`, `INVALID_ARGUMENT`.
 
 ## 24. `agent_task_status`
 
@@ -1409,14 +1467,14 @@ The output is the complete task snapshot:
 }
 ```
 
-- `status` is `running`, `succeeded`, `failed`, or `cancelled`.
+- `status` is one of `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, or `interrupted`. Agent approval is resolved before queueing, so the current Agent path does not return `awaiting_approval`.
 - `mode` is the mode selected for that task.
 - `output` may contain partial text while running; after completion it is the final text. Limited by `agents.opencode.maxOutputBytes`.
 - `toolsUsed` contains only tool names (at most 50), not arguments/output.
-- On failure, `error: { code, message }`; the message is path-redacted and may be replaced with generic text.
-- Does not return prompts, absolute paths, OpenCode session ids, or process ids.
-- If the task does not exist or has been evicted, returns `TASK_NOT_FOUND`.
-- Tasks are in memory only; a Bridge restart loses them.
+- On failure, `error: { code, message }`; the message is path-redacted and may be replaced with generic text. A restart recovery uses `TASK_INTERRUPTED`.
+- Does not return prompts, absolute paths, native OpenCode session ids, or process ids. The Bridge `sessionId` may appear when the task belongs to a managed session.
+- If the task is not loaded/known, returns `TASK_NOT_FOUND`. Task metadata persists under `<dataDir>/tasks`, so terminal tasks normally survive a restart; in-memory eviction removes them from this endpoint until reload.
+- Tasks are not retried automatically; `task_retry` is not exposed as an MCP tool.
 
 ## 25. `agent_task_cancel`
 
@@ -1432,7 +1490,332 @@ The output is the complete task snapshot:
 - Cancellation is best effort; Windows uses `taskkill /T /F`, POSIX uses process-group signals.
 - A non-existent or evicted task id returns `TASK_NOT_FOUND`.
 
-## 26. Approval Flow Summary
+## 26. `task_list`
+
+| Item | Value |
+| --- | --- |
+| Title | `List Tasks` |
+| Input | `workspaceId?`, `status?`, `taskType?`, `limit?`, `cursor?` |
+| Permission | None (task ids are bearer handles) |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | No | — | Registered workspace id filter |
+| `status` | string | No | — | One of the task statuses |
+| `taskType` | `"agent" \| "command"` | No | — | `command` is reserved |
+| `limit` | integer | No | `50` | 1–100 |
+| `cursor` | string | No | — | Opaque `nextCursor` from a previous call; max 512 chars |
+
+Output:
+
+```json
+{
+  "tasks": [
+    {
+      "taskId": "task_...",
+      "agentId": "opencode",
+      "workspaceId": "example",
+      "mode": "plan",
+      "status": "succeeded",
+      "createdAt": "2026-12-03T00:00:00.000Z",
+      "startedAt": "2026-12-03T00:00:01.000Z",
+      "finishedAt": "2026-12-03T00:00:08.000Z",
+      "durationMs": 7000,
+      "outputTruncated": false,
+      "toolsUsed": ["read"],
+      "cancelRequested": false
+    }
+  ],
+  "nextCursor": "<opaque>"
+}
+```
+
+Behavior/limits:
+
+- Tasks are sorted newest first by `createdAt`, then `taskId`; the cursor is an opaque base64url offset. An invalid cursor returns `TASK_CURSOR_INVALID`.
+- `task_list` returns summary fields only and **deliberately omits task `output`** to bound response size. Use `task_result` for output. The summary includes task/agent/workspace ids, optional mode and Bridge `sessionId`, status, timestamps, `outputTruncated`, tool names, cancel flag, optional error/exit code, and optional `commandId`. `taskType` is omitted for agent tasks; `command` is reserved, so filtering by `taskType: "command"` currently returns no tasks.
+- Summaries never contain prompts, native OpenCode session ids, pids, or absolute paths.
+- Task data is loaded from `<dataDir>/tasks`; listing reflects in-memory eviction until the next reload. There is no disk pruning.
+- `task_list` does not require a workspace permission and is **not workspace-scoped**; it can enumerate task ids across registered workspaces. Task-specific tools then accept those ids. The MCP endpoint/token is the effective access boundary.
+
+Errors: `TASK_CURSOR_INVALID`, `INVALID_ARGUMENT`. Task data is served from the loaded in-memory records; store read failures are logged during initialization/recovery, not returned by this tool.
+
+## 27. `task_logs`
+
+| Item | Value |
+| --- | --- |
+| Title | `Task Logs` |
+| Input | `taskId`, `afterSeq?`, `limit?` |
+| Permission | None |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `taskId` | string | Yes | — | `task_` + UUID form |
+| `afterSeq` | integer | No | `0` | >= 0; return entries with sequence greater than this |
+| `limit` | integer | No | `100` | 1–100 |
+
+Output:
+
+```json
+{
+  "taskId": "task_...",
+  "entries": [
+    { "sequence": 1, "timestamp": "2026-12-03T00:00:00.000Z", "type": "lifecycle", "text": "Task created." },
+    { "sequence": 2, "timestamp": "2026-12-03T00:00:01.000Z", "type": "tool", "tool": "read" },
+    { "sequence": 3, "timestamp": "2026-12-03T00:00:02.000Z", "type": "text", "text": "final text" }
+  ],
+  "nextCursor": 3
+}
+```
+
+Behavior/limits:
+
+- Event types are `lifecycle`, `text`, `tool`, `stdout`, `stderr`, and `diagnostic`; `stdout`/`stderr` are reserved for the unimplemented command slice. `stream` is present only for stream events; `tool` is present for tool events.
+- Entries are ordered by ascending `sequence` and filtered by `afterSeq`. `nextCursor` is the last returned sequence and appears when the page is full; pass it as `afterSeq` to continue.
+- Event text is capped at 16 KiB per event. Text/tool events may contain model output, file content, or prompt fragments and are sensitive. The prompt itself is not stored as a dedicated field.
+- The MCP tool limit is 1–100 entries (default 100), even though the underlying store contract accepts up to 1,000; the tool passes its own limit through.
+- Logs are read from `events.ndjson` and merged with in-memory entries; store failures are logged and do not necessarily fail the call.
+- Logs are persisted and survive restart. They are not an audit log.
+
+Errors: `TASK_NOT_FOUND`, `INVALID_ARGUMENT`. Store read failures are logged and unreadable event lines are skipped rather than failing the call.
+
+## 28. `task_result`
+
+| Item | Value |
+| --- | --- |
+| Title | `Task Result` |
+| Input | `taskId` |
+| Permission | None |
+| Annotation | Read-only |
+
+Output:
+
+```json
+{
+  "taskId": "task_...",
+  "status": "succeeded",
+  "output": "final text",
+  "outputTruncated": false,
+  "toolsUsed": ["read"],
+  "durationMs": 7000
+}
+```
+
+- Returns the current structured result for a queued/running task and the terminal result after completion. Terminal results are also stored in `result.json`.
+- `output` is bounded by `agents.opencode.maxOutputBytes`; `outputTruncated` indicates truncation. `toolsUsed` is capped at 50.
+- `error` is present for failed/timed-out/interrupted tasks; a recovered task uses `TASK_INTERRUPTED`.
+- The result never contains a prompt, native session id, pid, or absolute path.
+- `task_retry` is not an MCP tool; because prompts are not persisted, an agent task cannot be retried.
+
+Errors: `TASK_NOT_FOUND`.
+
+## 29. `task_cancel`
+
+| Item | Value |
+| --- | --- |
+| Title | `Cancel Task` |
+| Input | `taskId` |
+| Permission | None |
+| Annotation | Agent cancel |
+
+- Queued/awaiting tasks are removed from the queue and become `cancelled` immediately.
+- Running tasks set `cancelRequested: true`, enter `cancelling`, and terminate the Agent process tree; the terminal status is `cancelled`.
+- A terminal task is idempotent and returns its current snapshot. Cancellation is best effort (`taskkill /T /F` on Windows, process-group signals on POSIX).
+- Unknown or evicted task ids return `TASK_NOT_FOUND`.
+
+## 30. `agent_session_create`
+
+| Item | Value |
+| --- | --- |
+| Title | `Create Agent Session` |
+| Input | `workspaceId`, `agentId?`, `title?`, `mode?` |
+| Permission | None beyond a registered/available workspace and agent |
+| Annotation | Session write |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered and available workspace |
+| `agentId` | string | No | the only enabled/registered agent | Safe agent id |
+| `title` | string | No | `<Agent name> session` | 1–200 characters, no control characters |
+| `mode` | `"plan" \| "build"` | No | agent's configured mode | Fixed for the session |
+
+Output is a `SessionSummary`:
+
+```json
+{
+  "sessionId": "ags_<uuid>",
+  "workspaceId": "example",
+  "agentId": "opencode",
+  "title": "OpenCode session",
+  "mode": "plan",
+  "status": "active",
+  "createdAt": "2026-12-03T00:00:00.000Z",
+  "updatedAt": "2026-12-03T00:00:00.000Z"
+}
+```
+
+- The public id is `ags_<uuid>`; the internal native `ses_<uuid>` is never returned.
+- Creation checks the workspace and agent but does not require `agent.plan`/`agent.build`; the policy is checked when a prompt is submitted.
+- If no unambiguous agent can be resolved when `agentId` is omitted (for example, multiple equally eligible agents), creation fails with `SESSION_INVALID`. Only `opencode` exists today.
+- Records are written under `<dataDir>/sessions`.
+
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `SESSION_INVALID`, `SESSION_STORE_ERROR`.
+
+## 31. `agent_session_list`
+
+| Item | Value |
+| --- | --- |
+| Title | `List Agent Sessions` |
+| Input | `workspaceId?` |
+| Permission | None (session ids are bearer handles) |
+| Annotation | Read-only |
+
+Output:
+
+```json
+{
+  "sessions": [
+    {
+      "sessionId": "ags_<uuid>",
+      "workspaceId": "example",
+      "agentId": "opencode",
+      "title": "OpenCode session",
+      "mode": "plan",
+      "status": "active",
+      "createdAt": "2026-12-03T00:00:00.000Z",
+      "updatedAt": "2026-12-03T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+- Newest first by creation time; there is no pagination for this tool.
+- Sessions are refreshed against the task manager while listing. Terminal/unknown tasks clear `currentTaskId`; an interrupted task sets `lastTaskStatus: "interrupted"`.
+- No native session ids, prompts, or absolute paths are returned.
+- Corrupt session records are skipped and logged, not deleted.
+
+Errors: `SESSION_INVALID`. Corrupt/unreadable records are skipped during load/list; they are not returned as errors.
+
+## 32. `agent_session_info`
+
+| Item | Value |
+| --- | --- |
+| Title | `Agent Session Info` |
+| Input | `sessionId` |
+| Permission | None |
+| Annotation | Read-only |
+
+Output is the summary plus:
+
+| Field | Description |
+| --- | --- |
+| `currentTask` | Sanitized snapshot of the current active task, when present |
+| `taskCount` | Number of Bridge tasks associated with the session |
+
+- `taskCount` is derived from the in-memory task manager (loaded from the task store); it is not a native message count.
+- `currentTask` is a Bridge task snapshot, not a native transcript, and never contains a prompt/native id/path.
+- An unknown/malformed id returns `SESSION_NOT_FOUND`. A record that cannot be refreshed returns `SESSION_RECOVERY_FAILED` for mutations; info/list may show `recovery_failed`.
+
+Errors: `SESSION_NOT_FOUND`. A session that needs reconciliation is reported in its summary/status; info itself does not fail with `SESSION_RECOVERY_FAILED`.
+
+## 33. `agent_session_prompt`
+
+| Item | Value |
+| --- | --- |
+| Title | `Prompt Agent Session` |
+| Input | `sessionId`, `prompt`, `approvalId?` |
+| Permission | The session's fixed `agent.plan`/`agent.build` policy |
+| Annotation | Agent write |
+
+Input:
+
+| Field | Type | Required | Constraint |
+| --- | --- | --- | --- |
+| `sessionId` | string | Yes | `ags_` + UUID form |
+| `prompt` | string | Yes | 1–16,384 characters, no NUL |
+| `approvalId` | string | No | Local approval id when the fixed mode requires approval |
+
+Behavior/limits:
+
+- The session's workspace, agent, and mode are fixed at creation; the task is submitted with the internal native `ses_` id and title.
+- At most one task in `queued`, `running`, `awaiting_approval`, or `cancelling` is allowed. A second prompt returns `SESSION_BUSY`.
+- A closed session returns `SESSION_CLOSED`; a session marked `recovery_failed` returns `SESSION_RECOVERY_FAILED`.
+- The task is still subject to the Agent policy, approval binding, global FIFO queue, idempotency (not exposed on this tool), and output/log limits.
+- The prompt is not persisted. Success returns a **sanitized session task snapshot**, not the full `agent_run`/`agent_task_status` snapshot: `taskId`, optional `taskType`, optional `agentId`, `workspaceId`, optional `sessionId`, optional `mode`, `status`, `createdAt`, optional `startedAt`/`finishedAt`, optional `output`/`outputTruncated`/`toolsUsed`, and optional `error`. It does **not** include `cancelRequested`, `exitCode`, `durationMs`, `queuedAt`, or `commandId`, and never includes the native id or prompt.
+- Poll with `task_result`/`agent_task_status`, and read logs with `task_logs`. The returned task id is the same task in the global task store.
+- There is no resume/attach/abort tool beyond prompting and cancelling the returned task id.
+
+Errors: `SESSION_NOT_FOUND`, `SESSION_CLOSED`, `SESSION_BUSY`, `SESSION_INVALID`, `SESSION_RECOVERY_FAILED`, `SESSION_STORE_ERROR`, `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `AGENT_BUSY`, `AGENT_SHUTDOWN`, `AGENT_COMMAND_NOT_FOUND`, `AGENT_START_FAILED`, `AGENT_PROVIDER_ERROR`, `AGENT_TIMEOUT`, `AGENT_OUTPUT_LIMIT`.
+
+## 34. `agent_session_messages`
+
+| Item | Value |
+| --- | --- |
+| Title | `Agent Session Messages` |
+| Input | `sessionId`, `cursor?`, `limit?` |
+| Permission | None |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `sessionId` | string | Yes | — | `ags_` + UUID form |
+| `cursor` | string | No | — | Opaque `nextCursor`; max 512 chars |
+| `limit` | integer | No | `50` | 1–100 |
+
+Output:
+
+```json
+{
+  "messages": [
+    {
+      "taskId": "task_...",
+      "status": "succeeded",
+      "createdAt": "2026-12-03T00:00:00.000Z",
+      "output": "final text",
+      "outputTruncated": false,
+      "toolsUsed": ["read"]
+    }
+  ],
+  "nextCursor": "<opaque>"
+}
+```
+
+- Messages are **Bridge task summaries**, oldest first, not the native OpenCode transcript. There is no role/content/tool-call transcript.
+- A message contains task id, status, creation time, output/truncation, tool names, and optional error. It never contains a prompt, native session id, pid, or absolute path.
+- Each message output is capped at **16 KiB**, and a page is capped at **256 KiB total output**. If a message or the page exceeds its budget, the returned `output` is a UTF-8 prefix and `outputTruncated` is `true` (also true when the task output was already truncated). The page still contains all selected message summaries.
+- The cursor encodes `[createdAt, taskId]`; an invalid cursor returns `SESSION_INVALID`.
+- A session with no associated tasks returns an empty list.
+
+Errors: `SESSION_NOT_FOUND`, `SESSION_INVALID`.
+
+## 35. `agent_session_close`
+
+| Item | Value |
+| --- | --- |
+| Title | `Close Agent Session` |
+| Input | `sessionId` |
+| Permission | None |
+| Annotation | Session close |
+
+- Closing is idempotent: an already closed session returns its summary.
+- A session with an active queued/running/awaiting/cancelling task returns `SESSION_BUSY`; cancel/finish the task first.
+- A `recovery_failed` session cannot be closed until a later refresh succeeds (`SESSION_RECOVERY_FAILED`).
+- Closing only updates the session record; it does not delete task files, session files, native OpenCode data, or logs.
+- The output is a `SessionSummary` with `status: "closed"` and no native id.
+
+Errors: `SESSION_NOT_FOUND`, `SESSION_BUSY`, `SESSION_RECOVERY_FAILED`, `SESSION_STORE_ERROR`.
+
+## 36. Approval Flow Summary
 
 Local approval is **never an MCP tool**. The only MCP-visible behavior is `APPROVAL_REQUIRED` and the optional `approvalId` input:
 
@@ -1453,21 +1836,21 @@ tool call with policy=approval and no approvalId
 - A denied/used/expired/mismatched approval returns a specific `APPROVAL_*` error.
 - Approval records are plaintext and same-user-tamperable; they are not encrypted and are not an audit system.
 
-## 27. Future Tools (Unimplemented)
+## 37. Future Tools (Unimplemented)
 
 The following capabilities have **no settled names, parameters, or return schemas**. Do not write clients against them or implement them early:
 
 | Group | Expected phase | Status |
 | --- | --- | --- |
-| Task/session persistence, task event stream, audit | Phase 2 | Unimplemented; schema undecided. Tasks are in memory only. |
-| Command profiles / arbitrary command | Phase 2 | Unimplemented; `command.*` permission fields are placeholders. Bridge provides no command tool; OpenCode build may execute commands on its own. |
+| Task/session event stream, audit | Phase 2 remaining | Unimplemented; task logs are polled, not streamed. No event dispatcher or audit log. |
+| Command profiles / arbitrary command | Phase 2 remaining | Unimplemented; `command.*` permission fields are placeholders. Bridge provides no command tool; OpenCode build may execute commands on its own. |
 | Artifact read/upload | Phase 3 | Unimplemented; `artifact.*` permission fields are placeholders. |
 | Git stage/commit/write | Not scheduled | Unimplemented; `git.stage`/`git.commit` permissions are reserved. |
 | Approval UI, multi-user/TLS, OS sandbox | Phase 4 | Unimplemented. |
 
-There are also **no MCP resources or prompts** in v0.3.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
+Task and session persistence is implemented (file-backed); `task_retry` and session resume/attach/abort tools are not implemented. There are also **no MCP resources or prompts** in v0.4.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
 
-## 28. Client Integration
+## 38. Client Integration
 
 MCP clients that support Streamable HTTP can use it directly:
 
@@ -1489,7 +1872,7 @@ Using MCP Inspector:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. Integration tests verify via real local HTTP that `tools/list` returns 23 tools. Online Tunnel/ChatGPT is **unverified**.
+Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. Integration tests verify via real local HTTP that `tools/list` returns the 27 default tools; with `agents.opencode.enabled=true`, the six session tools are registered for 33. Online Tunnel/ChatGPT is **unverified**.
 
 Agent example:
 

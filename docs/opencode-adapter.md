@@ -1,6 +1,6 @@
-# OpenCode Agent Adapter (v0.3.0)
+# OpenCode Agent Adapter (v0.4.0)
 
-This document describes the OpenCode integration in Agent Bridge 0.3.0. Implementation status: **implemented locally and verified with `opencode-cli 2.4.4` for earlier plan/build CLI behavior; the v0.3.0 per-run mode/approval flow is covered by unit and integration tests with a fake process. Online Tunnel/ChatGPT is unverified. There is no Bridge Session persistence.**
+This document describes the OpenCode integration in Agent Bridge 0.4.0. Implementation status: **implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. Real OpenCode native `--session` resume and online Tunnel/ChatGPT are unverified.**
 
 ## 1. Prerequisites
 
@@ -49,13 +49,13 @@ Do not point `agents.opencode.command` at an npm-generated `.cmd` shim. Bridge l
 }
 ```
 
-For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
+Configuration remains **v5**; v0.4.0 adds no fields. For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
 
 - `review` grants `agent.plan=allow`, `agent.build=deny`.
 - `coding` grants `agent.plan=allow`, `agent.build=approval`.
 - `workspace add --agent` grants `agent.plan=allow` only; it does not enable the adapter or change `mode`.
 
-`agents.opencode.mode` is the **default** mode; `agent_run.mode` may select `plan` or `build` per task. The workspace policy for the selected mode is always checked.
+`agents.opencode.mode` is the **default** mode; `agent_run.mode` may select `plan` or `build` per task. A managed session fixes its mode at creation. The workspace policy for the selected mode is always checked.
 
 ## 3. Modes
 
@@ -70,7 +70,7 @@ Bridge **does not pass `--auto`**. However, it has been verified on `opencode-cl
 - `agent.build=approval` authorizes the Agent task, not each individual file/shell action.
 - There is no OS sandbox; `plan` restricts OpenCode tools, not its read scope.
 
-## 4. Per-Run Mode and Approval
+## 4. Per-Run Mode, Sessions, and Approval
 
 `agent_run` accepts:
 
@@ -78,20 +78,23 @@ Bridge **does not pass `--auto`**. However, it has been verified on `opencode-cl
 | --- | --- |
 | `mode` | `plan` or `build`; defaults to `agents.opencode.mode` |
 | `approvalId` | Local approval id when the selected mode's policy is `approval` |
+| `idempotencyKey` | Optional safe retry key; the same request returns the existing task |
+
+`agent_session_prompt` uses the session's fixed mode and workspace and accepts `approvalId` when required. A session allows one active task at a time.
 
 Flow:
 
 ```text
 agent_run(workspaceId, prompt, mode="build")
   ├─ agent.build=deny    → PERMISSION_DENIED
-  ├─ agent.build=allow   → task starts
+  ├─ agent.build=allow   → task is queued or started
   └─ agent.build=approval
        ├─ no approvalId   → APPROVAL_REQUIRED { approvalId, paramsHash }
        ├─ local approve   → agent-bridge approvals approve apr_<uuid>
        └─ retry with approvalId and the same prompt/mode
 ```
 
-The approval is bound to `{ workspaceId, agentId, mode, prompt }`. Changing the prompt, workspace, Agent, or mode changes the hash and invalidates the approval. Consuming an approval is one-shot; denied, expired, used, or mismatched approvals fail with the corresponding `APPROVAL_*` error.
+The approval is bound to `{ workspaceId, agentId, mode, prompt }`. Changing the prompt, workspace, Agent, or mode changes the hash and invalidates the approval. Consuming an approval is one-shot; denied, expired, used, or mismatched approvals fail with the corresponding `APPROVAL_*` error. A session's native id is not part of the approval hash.
 
 Approvals are **local-only**: Bridge never exposes an approval MCP tool. The `agent-bridge approvals` CLI is the only approval interface. Records are plaintext under `<dataDir>/approvals`; they are not encrypted and a same-user process could read/tamper with them.
 
@@ -102,35 +105,62 @@ When `approvals.enabled=false`, an approval-required Agent task returns `APPROVA
 Bridge executes:
 
 ```text
-opencode run --standalone --format json --agent <plan|build> --archived --title "agent-bridge task" [--model <model>] -- <prompt>
+opencode run --standalone --format json --agent <plan|build> <session-args> --title <title> [--model <model>] -- <prompt>
 ```
+
+`<session-args>` is:
+
+- one-off `agent_run` task: `--archived`;
+- managed Bridge session: `--session <ses_...>` and **no** `--archived`.
+
+Details:
 
 - `--standalone`: each task uses a private OpenCode server, making it easier to terminate the whole process tree.
 - `--format json`: emits `step_start`, `text`, `tool_use`, `error`, and `step_finish` line by line.
-- Bridge only accumulates `text` and tool names; it does not return tool arguments/output, session ids, or pids.
+- Bridge only accumulates `text` and tool names; it does not return tool arguments/output, native session ids, or pids.
 - `cwd` is the canonical workspace root; the child process has no shell, and the environment removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, the configured `authTokenEnv` variable name, and `NODE_OPTIONS`/`NODE_PATH`/`BUN_OPTIONS`.
 - Timeout, cancellation, or output overflow terminates the process tree; Windows uses `taskkill /PID <pid> /T /F`, POSIX uses a process-group `SIGKILL`.
-- The adapter uses `request.mode ?? config.mode`, so the per-task mode is passed to `--agent`.
+- The adapter uses `request.mode ?? config.mode`; managed sessions always pass the session's fixed mode.
+
+### 5.1 Managed Session Mapping
+
+- Public session id: `ags_<uuid>`. Internal native id: `ses_<uuid>`. Both are allocated by Bridge at session creation.
+- The native id is persisted in `<dataDir>/sessions/<ags_uuid>.json` but never returned by summaries, info, messages, or task snapshots.
+- Each `agent_session_prompt` submits a Bridge task with the session's workspace/agent/mode and the native id; the adapter adds `--session`.
+- Messages (`agent_session_messages`) are **Bridge task summaries**, not the native transcript. There is no role/content/tool-call transcript endpoint.
+- Closing requires an idle session; a busy session returns `SESSION_BUSY`.
+- Restart reconciliation clears terminal/interrupted tasks and returns the session to `active` with `lastTaskStatus`; it does not auto-resume.
 
 ## 6. MCP Tools
+
+Default tool surface: **27 tools**. With `agents.opencode.enabled=true`, six session tools are added, for **33**.
 
 | Tool | Purpose |
 | --- | --- |
 | `agent_list` | Check whether the adapter is enabled and its default mode |
-| `agent_run` | Submit a task with optional `mode` and `approvalId`, immediately returning `task_...` |
-| `agent_task_status` | Poll status, partial/final output, selected mode, tool names, and errors |
-| `agent_task_cancel` | Cancel a running task |
+| `agent_run` | Submit a task with optional `mode`, `approvalId`, and `idempotencyKey`, returning `task_...` |
+| `agent_task_status` | Poll status, partial/final output, mode, tool names, errors, and cancel flag |
+| `agent_task_cancel` | Cancel a running/queued task |
+| `task_list` / `task_logs` / `task_result` / `task_cancel` | Task history summaries, ordered logs, structured results, and cancellation |
+| `agent_session_create` / `list` / `info` | Create/inspect Bridge sessions |
+| `agent_session_prompt` | Submit a task using the session's fixed workspace/agent/mode |
+| `agent_session_messages` | Read Bridge task summaries for a session (not the native transcript) |
+| `agent_session_close` | Close an idle session |
 
 For complete schemas, see [`mcp-tools.md`](mcp-tools.md).
 
 ## 7. Task Model
 
-- `TaskManager` is in memory only. Tasks are `task_<uuid>` bearer tokens; restarts lose history.
-- Status: `running → succeeded | failed | cancelled`.
-- At most 100 tasks; completed tasks are evicted after 1 hour.
-- Concurrency is bounded by `agents.opencode.maxConcurrent` (default 1, max 4); there is no queue, so the next submission returns `AGENT_BUSY`.
-- Snapshots include the selected `mode`, output text/truncation, tool names, cancel flag, timing, and optional error. They never include the prompt, absolute paths, OpenCode session ids, or pids.
-- Bridge does **not** persist or manage OpenCode sessions. Each task is a standalone run; a Session API, session history, event stream, and task persistence remain unimplemented (Phase 2+).
+- Tasks are persisted under `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}`. Metadata/results are atomic; events are append-only and ordered.
+- Prompt text is **not persisted**; it is kept in memory only for queued/running execution. Task output/logs/results are persisted and may contain model output or prompt fragments.
+- Statuses: `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`. Agent approval is resolved synchronously before queueing, so the current Agent path does not leave tasks in `awaiting_approval`.
+- The queue is FIFO, bounded by global `agents.opencode.maxConcurrent` (default 1, max 4). Submissions above the limit wait as `queued`; `AGENT_BUSY` is reserved for the in-memory `maxTasks` limit.
+- At most 100 in-memory tasks; terminal records without an idempotency key are evicted after 1 hour. This **does not delete files**; there is no disk pruning.
+- Snapshots include the selected `mode`, output text/truncation, tool names, cancel flag, timing, optional Bridge `sessionId`, and optional error. They never include the prompt, native OpenCode session id, absolute paths, or pids.
+- `task_list` returns summaries without output; use `task_result` for output.
+- `task_logs` is sequence-paginated (MCP limit 1–100, default 100); each event text is capped at 16 KiB. Logs can contain model output or prompt fragments.
+- On restart, active tasks become `interrupted` with `TASK_INTERRUPTED`; no task is retried automatically. Because prompts are not stored, agent tasks return `TASK_NOT_RETRYABLE` if retry is attempted (there is no `task_retry` MCP tool).
+- Bridge stores sessions, but it does not store the native OpenCode transcript. Session messages are Bridge task summaries.
 
 ## 8. Verification Record
 
@@ -145,12 +175,17 @@ Verification date: 2026-12-03. Environment: Windows, Node 22.19.0, `opencode-cli
 | Fake provider error/timeout/cancellation/output limit/missing command | ✅ Unit tests pass |
 | Direct CLI `build` behavior | ✅ Automatically created a file and executed a shell command (hence not used by default) |
 | Full Bridge `build` task (earlier slice) | ✅ Completed in 9.3 seconds in a temporary workspace, created `build-ok.txt`, `toolsUsed=["write"]`; still not the default mode |
-| v0.3.0 per-run `mode` argument | ✅ Unit tests cover plan/build argument selection |
-| v0.3.0 build approval flow | ✅ Integration test with a fake process covers `APPROVAL_REQUIRED`, local approval, retry, and task success |
-| Real OpenCode build task through the v0.3.0 approval flow | ❌ Not repeated; only the fake-process approval path is verified |
+| Per-run `mode` argument | ✅ Unit tests cover plan/build argument selection |
+| Build approval flow | ✅ Integration test with a fake process covers `APPROVAL_REQUIRED`, local approval, retry, and task success |
+| Task persistence/recovery | ✅ Unit/integration tests cover store layout, restart reload, interrupted recovery, logs/results/cancel |
+| Session create/prompt/messages/close | ✅ Integration tests with a fake process cover creation, prompt/task, messages, busy rejection, close, and restart persistence |
+| Session native id privacy | ✅ Tests assert `ses_` never appears in summaries/info/messages |
+| Native `--session` argument selection | ✅ Unit tests assert `--session` for managed tasks and `--archived` for one-off tasks |
+| Real OpenCode native session resume | ❌ Unverified; no real resumable `--session` run was executed |
+| Real OpenCode build task through the current approval flow | ❌ Not repeated; only the fake-process approval path is verified |
 | Online Tunnel/ChatGPT | ❌ Unverified |
 
-Do not describe the approval integration test as a real OpenCode build verification.
+Do not describe the approval integration test as a real OpenCode build verification. Do not describe `--session` argument selection as verified native resume.
 
 ## 9. Limitations and Troubleshooting
 
@@ -160,10 +195,12 @@ Do not describe the approval integration test as a real OpenCode build verificat
 - `APPROVAL_REQUIRED`: the selected mode is `approval`; approve locally and retry with the same prompt/mode and `approvalId`.
 - `APPROVAL_HASH_MISMATCH` / `APPROVAL_EXPIRED` / `APPROVAL_ALREADY_USED` / `APPROVAL_DENIED`: the approval no longer matches or is not usable; create/approve a new request.
 - `AGENT_PROVIDER_ERROR`: the model/account/region is unavailable, or the provider returned an error; first verify by running `opencode run` in a terminal.
-- `AGENT_BUSY`: `maxConcurrent` or the task limit has been reached; wait or increase concurrency (maximum 4).
+- `AGENT_BUSY`: the in-memory task limit has been reached; wait or let terminal tasks be evicted. Concurrency saturation queues work instead of returning this error.
 - `AGENT_TIMEOUT`: the task exceeded `timeoutMs`; increase the timeout or reduce the task size.
 - `AGENT_OUTPUT_LIMIT`: the final text exceeded `maxOutputBytes` or the raw event stream exceeded 32 MiB; make the Agent output shorter.
-- Tasks exist only in memory and are lost on restart; at most 100 tasks, with completed tasks evicted after 1 hour.
-- There is no Session persistence, task event stream, approval UI, or OS sandbox.
+- `SESSION_BUSY`: the session already has an active task; wait or cancel it first.
+- `SESSION_CLOSED` / `SESSION_RECOVERY_FAILED`: the session cannot be prompted; create a new session or recover state.
+- `SESSION_NOT_FOUND`: the public `ags_` id is unknown/malformed.
+- Tasks/sessions persist, but there is no disk pruning, task event stream, approval UI, or OS sandbox.
 - `build` is local code execution; approval authorizes the task but does not change OpenCode's own auto-approval behavior.
-- The prompt, files read by OpenCode, and model output are sent to the configured model provider; when using Tunnel, they also pass through OpenAI.
+- The prompt, files read by OpenCode, model output, task logs/results, and session metadata are sent to the configured model provider where applicable and pass through OpenAI when using the Tunnel.

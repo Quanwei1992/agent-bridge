@@ -100,7 +100,7 @@ export class HealthService {
       (capability) => capability !== "approval.local" || options.config.approvals.enabled,
     );
     if (options.config.agents.opencode.enabled) {
-      this.capabilities.push("agent.opencode", "agent.tasks");
+      this.capabilities.push("agent.opencode", "agent.tasks", "agent.sessions");
     }
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Local-first MCP bridge for agent tools",
   "private": true,
   "type": "module",

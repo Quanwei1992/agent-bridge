@@ -11,6 +11,7 @@ import { FileChangeSetPolicy } from "../services/filesystem/change-set-policy.js
 import { FileService } from "../services/filesystem/file-service.js";
 import { GitService } from "../services/git/git-service.js";
 import { WorkspaceStatusService } from "../services/workspace/workspace-status.js";
+import { SessionService } from "../sessions/service.js";
 import type { Logger } from "../shared/logger.js";
 
 /**
@@ -24,6 +25,7 @@ export interface BridgeServices {
   readonly gitService: GitService;
   readonly agentRegistry: AgentRegistry;
   readonly taskManager: TaskManager;
+  readonly sessionService?: SessionService;
   readonly approvalService: ApprovalService;
   readonly changeSetService: ChangeSetService;
   readonly workspaceStatusService: WorkspaceStatusService;
@@ -86,7 +88,17 @@ export function createBridgeServices(
     maxOutputBytes: config.agents.opencode.maxOutputBytes,
     approvalService,
     approvalsEnabled: config.approvals.enabled,
+    dataDir,
   });
+  const sessionService = config.agents.opencode.enabled
+    ? new SessionService({
+        dataDir,
+        workspaceManager,
+        registry: agentRegistry,
+        taskManager,
+        logger,
+      })
+    : undefined;
   const workspaceStatusService = new WorkspaceStatusService({
     workspaceManager,
     taskManager,
@@ -118,6 +130,7 @@ export function createBridgeServices(
     gitService,
     agentRegistry,
     taskManager,
+    ...(sessionService === undefined ? {} : { sessionService }),
     approvalService,
     changeSetService,
     workspaceStatusService,

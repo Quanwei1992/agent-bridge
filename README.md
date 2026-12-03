@@ -4,18 +4,22 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.3.0**. Phase 1 adds configuration v5, explicit ChangeSets, workspace status/context, batch reads, Git ref reads, and local one-shot approvals. The online Tunnel / ChatGPT path still requires your own OpenAI account permissions, and this document does not claim that it "is already connected".
+> Current version: **0.4.0**. The first Phase 2 slice adds durable file-backed tasks, task logs/results/list/cancel tools, FIFO queuing, idempotency, restart recovery, and Bridge-managed agent sessions. Configuration remains **v5**; there is no SQLite. The online Tunnel / ChatGPT path still requires your own OpenAI account permissions, and this document does not claim that it "is already connected".
 
-## 0. What Is New in 0.3.0
+## 0. What Is New in 0.4.0
 
-- **23 MCP tools** (up from 17): adds `workspace_status`, `workspace_context`, `file_read_batch`, `file_apply_changes`, `git_show`, and `git_branch_list`.
-- **Configuration v5**: `allow` / `deny` / `approval` permissions for file write/copy/move/delete, Git stage/commit, Agent plan/build, command profiles, and artifacts. Read permissions (`filesystem.read`, `git.read`, `artifact.read`) are allow/deny only; `command.arbitrary` is always denied. v1–v4 configurations migrate to v5 in memory; loading never rewrites the file.
-- **Explicit ChangeSets**: ordered write/patch/copy/move/delete with dry-run preflight, per-file expected hashes, duplicate/path conflict detection, journal, backups, soft delete to trash, and best-effort rollback/recovery. No recursive directory delete.
-- **Local approvals**: file-backed one-shot approvals with a TTL and parameter hash for direct `file_write`/`file_patch`, ChangeSets, and Agent plan/build. The `agent-bridge approvals` CLI can list, show, approve, and deny them. Approval is not exposed as an MCP tool, and read operations have no approval flow.
-- **Workspace status/context**: live root revalidation and a bounded `AGENTS.md`/README/explicit-file context bundle with optional Git status, agent/task metadata, and cursor pagination.
-- **Bounded batch reads**: up to 50 files per call with per-file errors and a total content budget.
-- **Git read enhancements**: ref-to-ref diffs, cursor-paginated log, `git_show` of a file at a commit, and local/remote/tag ref listing. Git writes remain unimplemented.
-- **Agent plan/build per task**: `agent_run` accepts `mode` and `approvalId`; build requires an explicit `agent.build` policy and may require local approval.
+- **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
+- **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
+- **Durable task store**: `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}`. Metadata and results are written atomically; events are ordered and bounded. No SQLite, no task database.
+- **Task queue and lifecycle**: FIFO queue with a global `agents.opencode.maxConcurrent` bound; statuses `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`. Optional idempotency keys return the same task for an identical retry and reject a different request with `IDEMPOTENCY_CONFLICT`.
+- **Task logs/results/list/cancel**: sequence-based log pagination, bounded results with truncation metadata, newest-first task listing with cursors, and cancellation of queued or running tasks. `task_retry` is not an MCP tool; agent prompts are not stored, so agent tasks are not retryable.
+- **Crash recovery**: on restart, tasks left queued/running/awaiting/cancelling become `interrupted` with `TASK_INTERRUPTED`; no task is retried automatically.
+- **Bridge-managed sessions**: public `ags_<uuid>` ids map to an internal native `ses_<uuid>`; a session fixes its workspace, agent, and plan/build mode; one queued/running/awaiting/cancelling task is allowed at a time. Messages are Bridge task summaries, not the native agent transcript.
+- **Session persistence and reconciliation**: records live under `<dataDir>/sessions`; on restart, interrupted/terminal tasks clear the session back to `active` with `lastTaskStatus`; no auto resume. Corrupt records are skipped and logged.
+- **Prompt and native-id boundaries**: prompt text is memory-only and never written to task files, logs, session records, or snapshots. The native `ses_` id is persisted internally but never returned by summaries, info, messages, or task snapshots.
+- **No disk pruning**: `maxTasks` and the 1-hour retention only evict in-memory task records. `<dataDir>/tasks` and `<dataDir>/sessions` are not automatically pruned.
+- **Health capabilities**: base capabilities now include `task.store` and `task.logs`; the enabled Agent adds `agent.opencode`, `agent.tasks`, and `agent.sessions`.
+- **Still not implemented**: Command profiles/tools, artifacts, audit log, event dispatcher, approval UI, SQLite/task DB, Git write, OS sandbox, multiple agents, and TLS/multi-user. Real OpenCode native-session resume and real ChatGPT invocation remain unverified.
 
 ## 1. Architecture at a Glance
 
@@ -33,7 +37,14 @@ OpenAI Secure MCP Tunnel
 ChatGPT (custom MCP server / plugin)
 ```
 
-All tool calls go through the local MCP server. Workspace roots are registered in configuration; tools accept only workspace-relative paths and return no absolute host paths.
+All tool calls go through the local MCP server. Workspace roots are registered in configuration; tools accept only workspace-relative paths and return no absolute host paths. Tasks and sessions are durable local files, not a database:
+
+```text
+<dataDir>/tasks/<taskId>/meta.json       # status, timing, bounded output/tools, error
+<dataDir>/tasks/<taskId>/events.ndjson   # ordered lifecycle/text/tool events
+<dataDir>/tasks/<taskId>/result.json     # terminal result (written on completion)
+<dataDir>/sessions/<sessionId>.json      # public id, native id, title, mode, status
+```
 
 ## 2. Preparation
 
@@ -153,7 +164,7 @@ The workspace path must be an existing directory. To use Git tools, register the
 
 ## 5. Local Approvals
 
-When a workspace policy is `approval`, `file_write`, `file_patch`, `file_apply_changes`, or `agent_run` does not execute. It returns `APPROVAL_REQUIRED` with a pending local approval id and a parameters hash. Direct write/patch approvals bind the exact path/content/hash/edit parameters; a ChangeSet approval binds the whole ordered set and is consumed once. Read operations have no approval flow. Review and resolve locally:
+When a workspace policy is `approval`, `file_write`, `file_patch`, `file_apply_changes`, `agent_run`, or `agent_session_prompt` does not execute. It returns `APPROVAL_REQUIRED` with a pending local approval id and a parameters hash. Direct write/patch approvals bind the exact path/content/hash/edit parameters; a ChangeSet approval binds the whole ordered set and is consumed once. Read operations have no approval flow. Review and resolve locally:
 
 ```powershell
 agb approvals list --status pending
@@ -175,7 +186,7 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.3.0
+Agent Bridge 0.4.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running
@@ -199,7 +210,7 @@ agb doctor
 
 `Tunnel: running` only means the child process is alive; it does not prove the control plane is connected. Check the Tunnel UI or `/health/control-plane` for the control-plane state.
 
-At startup the Bridge also runs **ChangeSet recovery** for `<dataDir>/changesets`. Recovery rolls back incomplete journals it can validate and cleans completed transaction backups; failures are logged without paths.
+At startup the Bridge also runs **ChangeSet recovery** for `<dataDir>/changesets`, then **task recovery** for `<dataDir>/tasks`, then **session reconciliation** for `<dataDir>/sessions` when the Agent is enabled. Active tasks are marked `interrupted`; sessions are returned to `active` with `lastTaskStatus` or marked `recovery_failed`. Recovery failures are logged without paths and do not prevent the service from starting.
 
 ## 7. Create a Custom MCP Server in ChatGPT
 
@@ -210,7 +221,7 @@ Open ChatGPT on the web at <https://chatgpt.com/plugins> and follow the current 
 3. For Authentication, select **None** unless your local token flow is configured; `tunnel-client` injects the local token automatically.
 4. Read the risk notice and create/install the plugin.
 
-After creation, ChatGPT should discover **23 tools**:
+After creation, ChatGPT should discover **27 tools by default**:
 
 ```text
 bridge_health
@@ -219,6 +230,14 @@ file_read / file_read_batch / file_write / file_patch / file_apply_changes
 file_find / file_search / file_stat
 git_status / git_diff / git_log / git_show / git_branch_list
 agent_list / agent_run / agent_task_status / agent_task_cancel
+task_list / task_logs / task_result / task_cancel
+```
+
+With `agents.opencode.enabled=true`, six session tools are also registered, for **33 total**:
+
+```text
+agent_session_create / agent_session_list / agent_session_info
+agent_session_prompt / agent_session_messages / agent_session_close
 ```
 
 If the tool list is empty, confirm that `agb start` is running, the Tunnel is linked to the current ChatGPT workspace, and the account has Tunnels Read + Use.
@@ -260,14 +279,19 @@ Show conflicts and the expected hashes, then apply it if the plan is clean.
 
 `git_diff` accepts `from`/`to` refs, `statOnly`, and path filters. `git_log` supports a ref, author filter, and cursor pagination. `git_show` reads a file at a resolved commit OID with line range/binary/hash metadata. `git_branch_list` returns branches, remote-tracking refs, and tags without remote URLs.
 
-### 8.5 Run OpenCode
+### 8.5 Run OpenCode Tasks
 
 Plan mode (read-only by default):
 
 ```text
 @Agent Bridge Run an OpenCode plan task to read README.md and list the main modules.
-Poll agent_task_status until it finishes.
 ```
+
+```text
+@Agent Bridge List recent tasks, show the logs for the newest one, and return its result.
+```
+
+New agent tasks are queued when the global concurrency limit is reached. Use `agent_task_status` or `task_result` to poll, `task_logs` for ordered events, `task_list` for history summaries (it omits output to bound size), and `task_cancel`/`agent_task_cancel` to cancel queued or running work. The task store survives restarts, but a task interrupted by a restart is not retried.
 
 Build mode (local code execution):
 
@@ -277,6 +301,15 @@ Build mode (local code execution):
 
 If `agent.build=approval`, the first call returns `APPROVAL_REQUIRED`; approve it locally and retry with the same prompt, mode, and `approvalId`. OpenCode `build` auto-approves its own file and shell tools in non-interactive `run`; Bridge approval authorizes the task, not each individual OpenCode tool.
 
+### 8.6 Use a Managed Session
+
+```text
+@Agent Bridge Create an OpenCode plan session for this workspace, prompt it to inspect
+the architecture, then list its messages and close it when idle.
+```
+
+`agent_session_create` fixes the workspace, agent, and plan/build mode. `agent_session_prompt` submits one asynchronous task and returns its task id; a second prompt while a task is queued/running/awaiting/cancelling returns `SESSION_BUSY`. `agent_session_messages` returns Bridge task summaries (task id, status, output, tools, error), **not** the native OpenCode transcript. `agent_session_close` requires an idle session. The native `ses_` id is never returned. Real native session resume is not verified.
+
 ## 9. Security and Limitations
 
 - The service binds loopback only and validates Host/Origin; the local token is an optional additional shared secret. There is no TLS or multi-user isolation.
@@ -285,10 +318,11 @@ If `agent.build=approval`, the first call returns `APPROVAL_REQUIRED`; approve i
 - File deletion is a soft delete to local trash, not secure erasure. The trash may contain sensitive content and is not automatically purged.
 - Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature, audit log, or approval UI. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
 - The Agent runs with the current user's permissions and may read files outside the workspace. `plan` restricts OpenCode tools, not OS access. `build` is local code execution.
-- Agent tasks are in-memory and disappear on restart. There is no Session, Command, Artifact, Audit, or task-event API.
+- **Tasks and sessions are persisted as plaintext local files.** Task metadata/results/logs may contain model output, file content, or prompt fragments; prompts themselves are not stored. The native `ses_` session id is persisted internally. Same-user processes can read these files. There is no audit log or encryption.
+- Restart recovery marks active tasks `interrupted`; it never retries a task with side effects. `maxTasks`/retention only evict in-memory records; task/session directories are not pruned automatically.
 - `git.stage`/`git.commit` and `command.*`/`artifact.*` permissions are reserved configuration fields; no Git write, command, or artifact tools are implemented. `command.arbitrary` is always denied.
 - `git_blame`, `git_worktree_list`, `.gitignore`-driven ignore fidelity, and byte-range/streaming reads are not implemented; `ignoredDirectories` is the only ignore rule.
-- When using the Tunnel, MCP payloads (file contents, context, diffs, ChangeSet plans, written content, Agent prompts/output) pass through OpenAI; the model provider also receives Agent input/output. Do not describe the Tunnel path as "data never leaves the machine".
+- When using the Tunnel, MCP payloads (file contents, context, diffs, ChangeSet plans, written content, task/session metadata, task logs/results, Agent prompts/output) pass through OpenAI; the model provider also receives Agent input/output. Do not describe the Tunnel path as "data never leaves the machine".
 - `tunnel.runtimeKey` is stored in plaintext in the local `config.json` for single-user convenience. Do not commit or share it.
 
 ## 10. Verification Status
@@ -296,22 +330,23 @@ If `agent.build=approval`, the first call returns `APPROVAL_REQUIRED`; approve i
 Verified locally on 2026-12-03 (Windows):
 
 - `bun run typecheck`: passed
-- `bun run lint`: passed, 112 files checked
-- `bun run test`: passed, 33 test files / 354 tests
+- `bun run lint`: passed, 127 files checked
+- `bun run test`: passed, 38 test files / 403 tests
 - `bun run build`: passed
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified
 
-The 23-tool schema JSON is approximately **50.7 KB**, above an earlier 35 KB target; that target is not met and no further module gating exists yet.
+Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**; the earlier 35 KB target is not met. No module gating exists beyond session tools being registered only when the Agent is enabled.
 
 Unverified:
 
 - Establishing an online Tunnel with a real tunnel ID / runtime key
-- ChatGPT actually discovering and calling this project's 23 tools
+- ChatGPT actually discovering and calling this project's tools
 - Full macOS / Linux runtime
 - Independent security review
-- A real OpenCode build task through the v0.3.0 approval flow (the approval flow is covered by unit/integration tests with a fake process)
+- A real OpenCode build task through the current approval flow (approval is covered by unit/integration tests with a fake process)
+- Real OpenCode native `--session` resume for managed sessions (argument selection is unit-tested; no real resumable session has been exercised)
 
 Do not mark online paths that have not actually been executed as "connected".
 
@@ -320,12 +355,12 @@ Do not mark online paths that have not actually been executed as "connected".
 | Document | Contents |
 | --- | --- |
 | [`docs/tunnel-setup.md`](docs/tunnel-setup.md) | Tunnel details, limits, and troubleshooting |
-| [`docs/configuration.md`](docs/configuration.md) | v5 configuration fields, migration, permissions, approvals |
-| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 23 tools |
-| [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter, mode/approval, and task model |
+| [`docs/configuration.md`](docs/configuration.md) | v5 configuration fields, data directory, migration, permissions, approvals |
+| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 27/33 tools |
+| [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter, sessions, mode/approval, and task model |
 | [`docs/security.md`](docs/security.md) | Threat model and residual risks |
-| [`docs/architecture.md`](docs/architecture.md) | Architecture, ChangeSet flow, and ADRs |
-| [`docs/roadmap.md`](docs/roadmap.md) | Phase 2–4 plans |
+| [`docs/architecture.md`](docs/architecture.md) | Architecture, task/session stores, ChangeSet flow, and ADRs |
+| [`docs/roadmap.md`](docs/roadmap.md) | Phase 2–4 plans and verification status |
 
 ## 12. Developer Appendix
 

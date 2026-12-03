@@ -49,6 +49,7 @@ export function registerAgentTools(server: McpServer, services: BridgeServices):
             prompt: input.prompt,
             ...(input.mode === undefined ? {} : { mode: input.mode }),
             ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+            ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
           }),
         services.logger,
       ),

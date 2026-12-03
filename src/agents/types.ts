@@ -1,10 +1,14 @@
-/** Agent adapters are local integrations; remote clients only see safe IDs. */
-export type AgentMode = "plan" | "build";
+import type { TaskError, TaskMode, TaskSnapshot, TaskStatus } from "../tasks/store-types.js";
 
-export type AgentTaskStatus = "running" | "succeeded" | "failed" | "cancelled";
+export { TASK_ID_PATTERN } from "../tasks/store-types.js";
+
+/** Agent adapters are local integrations; remote clients only see safe IDs. */
+export type AgentMode = TaskMode;
+
+/** Phase 1 name kept as an alias of the shared task status union. */
+export type AgentTaskStatus = TaskStatus;
 
 export const AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-export const TASK_ID_PATTERN = /^task_[0-9a-f-]{36}$/;
 
 export interface AgentDescriptor {
   readonly id: string;
@@ -24,6 +28,10 @@ export interface AgentRunRequest {
   readonly prompt: string;
   /** Per-run mode; defaults to the adapter's configured mode. */
   readonly mode?: AgentMode;
+  /** Native agent session id for a managed Bridge session; never persisted/logged. */
+  readonly nativeSessionId?: string;
+  /** Optional native session title for a managed Bridge session. */
+  readonly title?: string;
   readonly signal: AbortSignal;
   readonly onEvent?: (event: AgentRunEvent) => void;
 }
@@ -41,29 +49,11 @@ export interface AgentAdapter {
   run(request: AgentRunRequest): Promise<AgentRunResult>;
 }
 
-export interface AgentTaskError {
-  readonly code: string;
-  readonly message: string;
-}
+/** Compatibility alias for the shared task error shape. */
+export type AgentTaskError = TaskError;
 
 /**
  * MCP-facing task snapshot. It deliberately excludes the prompt and the
  * absolute workspace path; partial output is bounded by the adapter.
  */
-export interface AgentTaskSnapshot {
-  readonly taskId: string;
-  readonly agentId: string;
-  readonly workspaceId: string;
-  /** Effective agent mode for this task, when known. */
-  readonly mode?: AgentMode;
-  readonly status: AgentTaskStatus;
-  readonly createdAt: string;
-  readonly startedAt?: string;
-  readonly finishedAt?: string;
-  readonly durationMs?: number;
-  readonly output: string;
-  readonly outputTruncated: boolean;
-  readonly toolsUsed: readonly string[];
-  readonly cancelRequested: boolean;
-  readonly error?: AgentTaskError;
-}
+export type AgentTaskSnapshot = TaskSnapshot;

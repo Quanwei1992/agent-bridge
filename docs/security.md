@@ -1,12 +1,12 @@
-# Security Model (v0.3.0)
+# Security Model (v0.4.0)
 
-Agent Bridge v0.3.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, and can run a local OpenCode Agent. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, and file move/delete only through a journaled ChangeSet, but **the Agent is still a local execution surface without an OS sandbox**.
+Agent Bridge v0.4.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, and can run a local OpenCode Agent. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, and durable task/session files, but **the Agent is still a local execution surface without an OS sandbox**.
 
 This is not a production-grade security design and does not constitute a "completely secure" claim. Path validation is not an operating-system sandbox; TOCTOU remains; there is no TLS, multi-user isolation, audit log, approval UI, or OS sandbox. OpenCode runs with the current user's permissions, and `build` mode can execute file and shell tools.
 
 ## 1. Assets and Trust Boundaries
 
-| Asset | v0.3.0 status | Description |
+| Asset | v0.4.0 status | Description |
 | --- | --- | --- |
 | Workspace files | Readable; writable/movable/deletable with separate policies | Core asset; contains source code, configuration, and potentially sensitive content |
 | Workspace directory structure | Enumerable | `workspace_tree` / `file_find` / `file_search` |
@@ -15,21 +15,23 @@ This is not a production-grade security design and does not constitute a "comple
 | ChangeSet journals and backups | Local plaintext files | Under `<dataDir>/changesets`; may contain workspace-relative paths and original file content |
 | Soft-deleted files/trash | Local plaintext files | Under `<dataDir>/trash`; **deleted content remains on disk** |
 | Approval records | Local plaintext one-shot records | Under `<dataDir>/approvals`; ids are bearer secrets, not encrypted |
-| Agent prompt/output | In-memory task state; may pass through Tunnel | Prompts, model output, and file content read by OpenCode may be sent to the provider |
+| Agent prompt/output | Prompt is memory-only; output/logs persist | Prompts, model output, and file content read by OpenCode may be sent to the provider. Task output/results/logs are stored locally and may contain prompt fragments |
 | Agent tool capabilities | Determined by OpenCode `plan`/`build` | `build` can write files and execute shell commands; this is not Bridge providing arbitrary shell tools |
+| Task store | Local plaintext files | `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}`; may contain output, model text, tool names, ids, timestamps; no prompt field |
+| Session store | Local plaintext files | `<dataDir>/sessions/<ags_uuid>.json`; contains public id, internal native `ses_` id, title, mode, status |
 | Local token | Optional, environment variable | Shared secret; not multi-user authentication |
 | OpenAI runtime key | Plaintext in `config.json` | `start` passes it to `tunnel-client` via the child-process environment; it does not enter logs/health/MCP output and is not passed to the Agent |
 | Model provider credentials | Managed by OpenCode/user environment | The Agent child process inherits the environment needed by the provider |
 | Service version/platform info | Exposed via the health endpoint | Kept minimal |
-| Audit records | None | Phase 2+ |
-| Sessions / task persistence | None | Phase 2+ |
+| Audit records | None | No audit log or event dispatcher; task logs are not an audit trail |
+| Native OpenCode session data | Outside Bridge | The native id is mapped internally; transcript content is not stored by Bridge |
 
 Trust assumptions:
 
 - The current operating-system user and local environment are basically trusted.
-- Other processes on the same machine are **not necessarily** trusted; they may read environment variables, access loopback, forge Host/Origin, read/tamper with approval/journal/trash files, or race on filesystem paths as the same user.
+- Other processes on the same machine are **not necessarily** trusted; they may read environment variables, access loopback, forge Host/Origin, read/tamper with approval/journal/trash/task/session files, or race on filesystem paths as the same user.
 - When using Secure MCP Tunnel, OpenAI is a party in the data path; MCP payloads (including file contents, context, diffs, ChangeSet plans, approval ids, Agent prompts/output) pass through OpenAI.
-- When the Agent is enabled, the configured model provider is also a party in the data path; file content read by OpenCode, prompts, and output may be sent to the provider.
+- When the Agent is enabled, the configured model provider is also a party in the data path; file content read by OpenCode, prompts, and output may be sent to the provider. Bridge task logs/results and session metadata are also returned through MCP and therefore traverse the Tunnel.
 - Remote MCP clients and all tool inputs are untrusted; workspace content may also contain prompt injection or malicious repository configuration. Agent output is equally untrusted.
 
 ## 2. Threat Model
@@ -59,8 +61,14 @@ Trust assumptions:
 | Tunnel child-process management | `start` launches `tunnel-client` | Abnormal child, orphan processes, key in logs | Fixed command/arguments, no shell, process-tree termination, status reporting, no key printing | No automatic restart/Job Object; tunnel-client's own logs may contain sensitive information |
 | Agent process leftovers | Timeout/cancellation/crash | Orphan processes continue executing | Timeout, AbortSignal, Windows `taskkill /T`, POSIX process group | Best effort; Job Object/stronger isolation unimplemented |
 | Agent output leakage | The model repeats paths/secrets in text | Information exposed to the remote client | Only final text/tool names exposed; workspace root replaced with `<workspace>`; tool arguments/output not returned | The model may output other absolute paths or sensitive content; not DLP |
-| Agent task ID abuse | A same-machine/same-client party obtains the task id | Read task output or cancel the task | `task_<uuid>` is unguessable; tasks are memory-only; prompts are not returned | The task id is a bearer token; no user/client binding |
-| Tunnel/provider data exposure | Prompts, context, file contents, diffs, ChangeSet plans, output pass through Tunnel/provider | Data passes through OpenAI or the model provider | Documentation clearly states the data path; Tunnel uses HTTPS; the local token only protects the local segment | OpenAI/provider can see the payload; no end-to-end confidentiality |
+| Agent task ID abuse | A same-machine/same-client party obtains the task id | Read task output/logs or cancel the task | `task_<uuid>` is unguessable; task tools require the id; prompts are not returned | The task id is a bearer handle; no user/client binding; task files are readable by same-user processes |
+| Task store/log exposure | A same-user process reads `<dataDir>/tasks` | Leak model output, file content, tool names, or prompt fragments | Local file permissions (0700/0600 best effort); docs warn that logs/results are sensitive; prompts are not persisted | Files are plaintext and not encrypted; no redaction/DLP of model output; task text can contain secrets read by the Agent |
+| Task/session enumeration | A client with MCP access calls `task_list`/`agent_session_list` | Discover task/session ids and read summaries/logs/results across workspaces | Optional local token/Host/Origin guard the endpoint; ids are unguessable | Neither list tool is workspace-permission-scoped; treat the MCP endpoint as the access boundary |
+| Session mapping exposure | A same-user process reads `<dataDir>/sessions` | Learn the internal native `ses_` id/title/mode and hijack native state | Public APIs return only `ags_` ids; session store is local | Native id is persisted plaintext; no encryption or audit; same-user tampering possible |
+| Session concurrency/reuse | Two prompts race on one session | Interleaved native turns or duplicated work | In-process serialized SessionService; one active task per session; `SESSION_BUSY` | No cross-process lock; multiple Bridge processes on one data directory are not coordinated |
+| Restart/interrupted tasks | The service restarts with active queued/running work | Orphaned processes or duplicate side effects | On startup active tasks become `interrupted`; no automatic retry; sessions reconcile to active/recovery_failed | Already-executed side effects cannot be rolled back; OpenCode child processes may survive a hard crash |
+| Task/session resource growth | Many tasks/sessions accumulate | Disk exhaustion; unbounded local history | In-memory `maxTasks`/retention keep listings bounded; per-event text cap | No disk pruning/retention policy; task/session directories grow until manually managed |
+| Tunnel/provider data exposure | Prompts, context, file contents, diffs, ChangeSet plans, task logs/results, output pass through Tunnel/provider | Data passes through OpenAI or the model provider | Documentation clearly states the data path; Tunnel uses HTTPS; the local token only protects the local segment | OpenAI/provider can see the payload; no end-to-end confidentiality |
 | Supply chain | npm dependencies/Git binary/tunnel-client are replaced | Arbitrary code execution/credential theft | Pin dependencies; `bun.lock` uses the public registry; `tunnel install` downloads from the official GitHub release and verifies SHA-256; binaries are not committed | Only `SHA256SUMS.txt` is verified, not Sigstore/signatures; the OpenCode binary source must be verified by the user |
 
 ## 3. Permission Model (v5)
@@ -91,6 +99,8 @@ Write/copy/move/delete, Git stage/commit, Agent plan/build, `command.profiles`, 
 - `workspace_list` / `workspace_info` / `workspace_status` do not require file/Git permissions; they return only safe summaries. `workspace_context` requires `filesystem.read`.
 - `file_write` / `file_patch` require `filesystem.write` (`allow` or `approval`); `file_apply_changes` checks each change's write/copy/move/delete policy; Git read tools require `git.read`.
 - `agent_run` checks `agent.plan` or `agent.build` for the selected mode; `agent_list` / `agent_task_status` / `agent_task_cancel` do not require workspace permissions but require an agent/task id.
+- Task tools (`task_list`, `task_logs`, `task_result`, `task_cancel`) do not require a workspace permission; the task id is the access credential. `task_list` is not workspace-permission-scoped, so a caller that can reach the MCP endpoint can enumerate task ids and then read summaries/logs/results. The MCP endpoint/token is the effective access boundary, not per-workspace authorization.
+- `agent_session_create` checks that the workspace and agent are registered/available but does not check `agent.plan`/`agent.build`; `agent_session_prompt` checks the session's fixed mode policy. Session list/info/messages/close require only the session id, and `agent_session_list` is not workspace-permission-scoped. Session prompt approval binds workspace/agent/mode/prompt, not the session id.
 - Permission checks run after `WorkspaceManager.require()` and before any file/Git/Agent operation; errors contain only the workspace id and permission key, not paths.
 - `approval` is not a sandbox; a caller with `allow` can execute directly, and OpenCode build still auto-approves its own tools.
 
@@ -261,22 +271,24 @@ The Agent is the high-privilege local execution surface. Bridge's controls:
 - **Two-layer switch**: `agents.opencode.enabled=true` and per-task `agent.plan`/`agent.build` policy; both default to disabled.
 - **Plan by default**: `mode=plan` uses OpenCode `--agent plan`; it has been verified with `opencode-cli 2.4.4` that it does not write files. But this is not an OS sandbox, and OpenCode may still read files outside the workspace.
 - **Build is explicitly dangerous**: `mode=build` uses `--agent build`; non-interactive `run` auto-approves OpenCode's file and shell tools (verified). Bridge does not pass `--auto`, but that does not change build's auto-approval behavior. `agent.build` must be `allow` or `approval`; approval authorizes the task, not each OpenCode tool.
-- **Per-run mode**: `agent_run.mode` selects plan/build for that task; the TaskManager checks the matching policy and binds build approval to the prompt/mode.
-- **Fixed process arguments**: `spawn` uses a fixed executable, argument array, `shell: false`, `cwd=workspace root`, `windowsHide`; the prompt is the last argument, and `--` terminates option parsing.
+- **Per-run/session mode**: `agent_run.mode` selects plan/build per task; a managed session fixes its mode at creation. The TaskManager checks the matching policy and binds build approval to the prompt/mode.
+- **Fixed process arguments**: `spawn` uses a fixed executable, argument array, `shell: false`, `cwd=workspace root`, `windowsHide`; the prompt is the last argument, and `--` terminates option parsing. One-off tasks pass `--archived`; managed sessions pass `--session <native ses_id>` and omit `--archived`.
 - **Environment minimization**: removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual variable name specified by `server.authTokenEnv`; keeps the credentials needed by the model provider (a prerequisite for the Agent to work).
 - **Lifecycle**: timeout, cancellation, and output overflow trigger process-tree termination; Windows `taskkill /PID <pid> /T /F`, POSIX process-group `SIGKILL`. This is best effort, not a Job Object.
-- **Output boundary**: only final text and tool names are returned to MCP; tool arguments/output, session ids, pids, or prompts are not returned; the workspace root is replaced with `<workspace>`. Error messages are further scrubbed of home directories/whitespace.
-- **Task boundary**: `task_<uuid>` is a bearer token; tasks exist only in memory, at most 100, with completed tasks evicted after 1 hour; restarts lose them.
-- **Concurrency boundary**: default 1, maximum 4; reaching the limit returns `AGENT_BUSY`, with no queue.
-- **Data path**: prompts, file content read by OpenCode, and model output are sent to the configured model provider; when using Tunnel, they also pass through OpenAI. Bridge does not log prompts/output, but the provider/OpenCode may persist sessions.
-- **No Session persistence**: Bridge does not store OpenCode sessions; each task starts a standalone run.
+- **Output boundary**: only final text and tool names are returned to MCP; tool arguments/output, native session ids, pids, or prompts are not returned; the workspace root is replaced with `<workspace>`. Error messages are further scrubbed of home directories/whitespace.
+- **Task boundary**: `task_<uuid>` is a bearer handle. Metadata, ordered events, and terminal results are persisted under `<dataDir>/tasks` in plaintext; task logs/results may contain model output or prompt fragments. Prompt text is memory-only. On restart, active tasks become `interrupted` (`TASK_INTERRUPTED`) and are never retried; `task_retry` is not an MCP tool.
+- **Concurrency boundary**: default 1, maximum 4; submissions above the limit are queued FIFO. `AGENT_BUSY` indicates the in-memory `maxTasks` limit, not the concurrency limit. At most 100 in-memory records, terminal eviction after 1 hour; no disk pruning.
+- **Data path**: prompts, file content read by OpenCode, model output, task summaries/logs/results, and Bridge session summaries/messages are returned through MCP and therefore pass through the Tunnel. They are also sent to the configured model provider where applicable. Bridge does not log prompts or task log text, but the provider/OpenCode may persist its own sessions.
+- **Session boundary**: a public `ags_<uuid>` maps to an internal native `ses_<uuid>`. The native id is persisted in `<dataDir>/sessions` but never returned by summaries, info, messages, or task snapshots; Bridge also does not write it to task logs by design. One active task per session; messages are Bridge task summaries, not the native transcript. Session records are plaintext. Real native `--session` resume is unverified.
 
 Still unresolved:
 
 - No OS sandbox/low-privilege account; the Agent runs with the current user's permissions.
-- No content classification/DLP; model output may contain paths or sensitive content.
-- No task/session persistence, auditing, or client/user binding.
+- No content classification/DLP; model output and task logs may contain paths or sensitive content.
+- Task/session files and approval records are plaintext, same-user-readable, and not encrypted; there is no audit log, event stream, or client/user binding.
 - No signature/tamper protection for local approval records.
+- No disk retention/pruning policy for task/session files; history grows until an operator manages it.
+- No real native session resume verification; managed sessions may behave differently across OpenCode versions.
 - Process-tree cleanup, output redaction, and workspace root replacement are all best effort.
 
 ## 10. HTTP, Token, and Transport
@@ -315,10 +327,10 @@ The current data path includes:
 - **Code diffs, commit metadata, file-at-commit content, and ref lists** returned by Git tools.
 - **Written content** and ChangeSet plans/conflicts/results from `file_write` / `file_patch` / `file_apply_changes`.
 - **Approval ids and parameter hashes** passed as tool arguments/errors when approving file/Agent operations.
-- The **prompt** from `agent_run`; file content read by the Agent is sent to the configured model provider.
-- **Model output** from `agent_task_status`; Bridge does not return tool arguments/output, but model text may contain file content.
+- The **prompt** from `agent_run` / `agent_session_prompt`; file content read by the Agent is sent to the configured model provider. The prompt is not persisted by Bridge.
+- **Model output** from `agent_task_status` / `task_result`; **task logs** from `task_logs`; **task summaries** from `task_list`; **session summaries/messages** from session tools. Task logs/results may contain prompt fragments, file content, or tool names. Bridge does not return tool arguments/output.
 - Workspace names, basename labels, and permissions from `workspace_list` / `workspace_info` / `workspace_status` / `workspace_context`.
-- Error messages, safe details, and tool arguments also pass through the Tunnel.
+- Error messages, safe details, task/session ids, and tool arguments also pass through the Tunnel.
 
 This must be clear:
 
@@ -327,7 +339,7 @@ This must be clear:
 - The local token protects only the `tunnel-client → Bridge` segment and does not change the data path visible to OpenAI.
 - Secure MCP Tunnel does not support "strict local auth / payload invisible to OpenAI"; if end-to-end confidentiality is required, do not use the Tunnel.
 - The Tunnel's 10 MiB, 120-second, and 600-requests/minute limits are enforced by OpenAI; Bridge has its own body/output/timeout limits.
-- Approval records and trash/journals stay local unless their content is explicitly included in a tool argument/response; they are still plaintext on the local disk.
+- Approval records, task/session files, and trash/journals stay local unless their content is explicitly included in a tool argument/response; they are still plaintext on the local disk. Task/session storage has no automatic retention or secure erasure.
 
 See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
@@ -346,10 +358,14 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 - No claim that file deletion is secure erasure; it is a soft delete to local trash.
 - No claim that approval records are encrypted, signed, tamper-proof, or audited; they are plaintext local JSON.
 - No claim that approval ids are safe to log/share; they are local bearer secrets.
+- No claim that task/session files are encrypted, tamper-proof, or access-controlled beyond best-effort file modes; they are plaintext local JSON/NDJSON.
+- No claim that task logs are an audit trail; they are task progress/output records that can contain sensitive content.
+- No claim that task/session storage has a retention, pruning, or secure-erasure policy; it does not.
 - No claim that read operations can require approval; `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only.
 - No claim that the Agent has an OS sandbox; OpenCode runs with the current user's permissions, and `build` can execute file and shell tools.
 - No claim that `agent.build=approval` prevents OpenCode from auto-approving its own tools.
 - No claim that Agent output goes through DLP or content classification; workspace root replacement is best-effort only.
+- No claim that managed sessions resume a real OpenCode session; native `--session` behavior is unverified.
 - No claim that the Tunnel provides end-to-end encryption; OpenAI is a party in the data path.
 - No claim that the plaintext runtime key in `config.json` can resist same-user processes, backup software, or malicious administrators; `0600` is not a strong ACL on Windows.
 - No claim that `tunnel-client` process management has automatic restart, Job Objects, or full crash recovery; after an unexpected exit, Bridge only marks it `failed`.
@@ -359,23 +375,25 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
 ## 13. Capabilities That Still Need Work
 
-v0.3.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, asynchronous tasks, cancellation, timeout, output limits, process-tree termination, and basic environment scrubbing. Still needed:
+v0.4.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task persistence with logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, and basic environment scrubbing. Still needed:
 
-- **Persistence**: SQLite/session/task persistence, crash recovery marks incomplete tasks `interrupted`, no automatic retry of side-effecting tasks.
-- **Task event stream**: progress/event interfaces beyond polling; recoverable queries after client disconnection.
-- **Command security**: command profiles with fixed executable/argument contracts, environment allowlists, and explicit policy; arbitrary command must remain denied. No command tool exists today.
+- **Task/session retention**: an explicit disk pruning/retention policy, quotas, secure deletion, and operational guidance. No SQLite is required by the current design; a database remains unimplemented.
+- **Task event stream**: progress/event interfaces beyond polling/log pagination; recoverable queries after client disconnection.
+- **Native session verification**: a real OpenCode `--session` resume test, plus clear behavior for versions that change the native contract.
+- **Command security**: command profiles with fixed executable/argument contracts, environment allowlists, process-tree/log capture, and explicit policy; arbitrary command must remain denied. No command tool exists today.
 - **Artifact security**: separate read/upload permissions, size/type controls, and an explicit data path. No artifact tool exists today.
 - **Approval hardening**: signed/tamper-evident records, UI, audit trail, attribution, and safer local storage.
 - **Git write security**: stage/commit permissions are reserved; any future Git write requires a separate threat model and must not enable push/force/reset/clean.
-- **Auditing**: record who requested what and when, without logging tokens/runtime keys/full sensitive content.
+- **Auditing**: record who requested what and when, without logging tokens/runtime keys/full sensitive content. Current task logs are not an audit log.
 - **Isolation enhancements**: evaluate OS sandbox, low-privilege account, file-handle-level open, hard-link/reparse-point checks, and TOCTOU mitigations.
-- **Rate limiting/resource quotas**: local rate limiting and per-workspace quotas; currently only Agent concurrency and in-memory task limits exist.
+- **Rate limiting/resource quotas**: local rate limiting and per-workspace quotas; currently only Agent concurrency and in-memory task limits exist, with no task/session disk quota.
 
 ## 14. Operations and Incident Response
 
 - If token leakage is suspected: immediately change `AGENT_BRIDGE_HTTP_TOKEN` and restart Bridge; inspect local processes and shell history.
 - If runtime key leakage is suspected: revoke/rotate the key in the OpenAI Platform and inspect tunnel and account activity; do not look for the key in the repository or logs.
 - If an approval id leaks: deny/consume the pending request locally, inspect the approval store, and rotate the operation parameters if needed.
+- If task/session data may contain leaked secrets: treat `<dataDir>/tasks` and `<dataDir>/sessions` as sensitive, stop sharing logs/results, rotate the exposed credentials, and decide on manual retention with the user. Bridge does not encrypt or auto-purge these files.
 - If a ChangeSet fails with `ROLLBACK_FAILED`: stop making changes in the workspace, inspect `<dataDir>/changesets`, and let startup recovery run; restore from backups/trash or version control as needed.
 - Do not use `tunnel-client --log.http-raw-unsafe`; it logs raw HTTP, which may contain PII, Authorization headers, tokens, file contents, and complete MCP payloads.
 - Do not put `OPENAI_ADMIN_KEY` in a long-running daemon configuration; it is only for tunnel CRUD and has excessive permissions.

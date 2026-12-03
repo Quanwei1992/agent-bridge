@@ -49,7 +49,16 @@ interface TaskView {
   readonly taskId: string;
   readonly agentId: string;
   readonly workspaceId: string;
-  readonly status: "running" | "succeeded" | "failed" | "cancelled";
+  readonly status:
+    | "queued"
+    | "running"
+    | "awaiting_approval"
+    | "cancelling"
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+    | "timed_out"
+    | "interrupted";
   readonly output: string;
   readonly toolsUsed: string[];
   readonly cancelRequested: boolean;
@@ -97,7 +106,12 @@ async function waitForTask(
   while (Date.now() < deadline) {
     const task = structured<TaskView>(await call("agent_task_status", { taskId }));
     if (task.status === expected) return task;
-    if (task.status !== "running") {
+    if (
+      task.status !== "queued" &&
+      task.status !== "running" &&
+      task.status !== "awaiting_approval" &&
+      task.status !== "cancelling"
+    ) {
       throw new Error(`task ended as ${task.status}: ${task.error?.code ?? "no error"}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -146,7 +160,9 @@ beforeAll(async () => {
     config,
     env: {},
     logger: silentLogger,
-    services: createBridgeServices(config, silentLogger),
+    services: createBridgeServices(config, silentLogger, undefined, {
+      dataDir: join(parentDirectory, "data"),
+    }),
   });
 
   client = new Client(

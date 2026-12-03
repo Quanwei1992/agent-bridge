@@ -32,6 +32,11 @@ export interface StartBridgeServerOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly logger?: Logger;
   /**
+   * Data directory for task/session/approval/change records when services are
+   * constructed here. Defaults to the configured AGENT_BRIDGE_HOME.
+   */
+  readonly dataDir?: string;
+  /**
    * Pre-built services. When omitted, the transport constructs them from the
    * config so callers such as tests can start a bare Phase 0-style server.
    */
@@ -42,9 +47,10 @@ function createServices(
   config: BridgeConfig,
   logger: Logger,
   env: NodeJS.ProcessEnv,
+  dataDir?: string,
 ): BridgeServices {
   return createBridgeServices(config, logger, undefined, {
-    dataDir: resolveConfigHome({ env }),
+    dataDir: dataDir ?? resolveConfigHome({ env }),
   });
 }
 
@@ -175,7 +181,7 @@ export async function startBridgeServer(
   const logger = options.logger ?? createLogger({ level: config.logging.level });
   const services =
     options.services === undefined
-      ? createServices(config, logger, env)
+      ? createServices(config, logger, env, options.dataDir)
       : { ...options.services, logger: options.services.logger ?? logger };
 
   try {
@@ -187,6 +193,13 @@ export async function startBridgeServer(
     }
   } catch (error) {
     logger.warn("change-set recovery failed", { error: errorKind(error) });
+  }
+
+  try {
+    await services.taskManager.initialize();
+    await services.sessionService?.initialize();
+  } catch (error) {
+    logger.warn("task/session recovery failed", { error: errorKind(error) });
   }
 
   const mcpHandler = createBridgeMcpHandler(services);

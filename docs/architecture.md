@@ -1,10 +1,10 @@
-# Architecture (v0.3.0)
+# Architecture (v0.4.0)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.3.0** (Phase 1 foundation plus the OpenCode Agent adapter). Future phases are explicitly marked as "future" and are not part of the current API.
+This document describes the structures and decisions **implemented in Agent Bridge 0.4.0** (Phase 1 foundation plus the first Phase 2 slice: file-backed tasks and Bridge-managed sessions). Future phases are explicitly marked as "future" and are not part of the current API. Configuration remains v5; there is no SQLite.
 
 ## 1. Context and Goals
 
-Phase 1 added user-registered workspaces, bounded file reads, explicit file changes, workspace context/status, and read-only Git. The OpenCode Agent adapter and in-memory tasks from the earlier Phase 2 slice remain part of the release:
+Phase 1 added user-registered workspaces, bounded file reads, explicit file changes, workspace context/status, and read-only Git. The first Phase 2 slice adds durable task storage, task logs/results/list/cancel, a FIFO queue, restart recovery, and persistent Bridge sessions. The OpenCode Agent adapter remains the only execution adapter:
 
 ```text
 Remote MCP client (ChatGPT, etc.)
@@ -21,18 +21,25 @@ Local Streamable HTTP MCP service
         ├─ file_read / file_read_batch / file_write / file_patch / file_apply_changes
         ├─ file_find / file_search / file_stat
         ├─ git_status / git_diff / git_log / git_show / git_branch_list
-        └─ agent_list / agent_run / agent_task_status / agent_task_cancel
+        ├─ agent_list / agent_run / agent_task_status / agent_task_cancel
+        ├─ task_list / task_logs / task_result / task_cancel
+        └─ agent_session_create/list/info/prompt/messages/close (Agent enabled only)
                    │
                    ├─ ChangeSetService ── ApprovalService (file-backed)
                    │        │
                    │        └─ journal / backups / trash under the data directory
                    │
                    ▼
-            TaskManager (in memory)
+            TaskManager ── FileTaskStore (<dataDir>/tasks)
+                   │              └─ meta.json / events.ndjson / result.json
+                   │
+                   ├─ SessionService ── SessionStore (<dataDir>/sessions)
+                   │        └─ public ags_<uuid> → internal ses_<uuid>
                    │
                    ▼
             OpenCodeAdapter
                    │ fixed arguments, no shell, per-run plan/build
+                   │ one-off: --archived; managed session: --session <ses_id>
                    ▼
             opencode CLI (plan / build)
 ```
@@ -43,9 +50,10 @@ Goals:
 - Make destructive file changes explicit: separate file permissions, preflight, expected hashes, approvals where configured, a journal, backups, soft delete, and best-effort rollback.
 - Keep local approvals local: a file-backed CLI flow, never an MCP tool.
 - Keep Agent execution explicit: plan/build policy per workspace, optional local approval for build, process-tree cleanup, environment scrubbing, and output limits.
+- Persist task metadata/events/results and Bridge sessions as local files, so task history and session metadata survive restart without introducing a database.
 - Preserve stateless MCP, loopback binding, Host/Origin/token protections, and testability.
 
-Non-goals (Phase 2–4): shared Task/Session persistence, SQLite, task event streams, multiple Agents, Bridge arbitrary command/shell tools, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, approval UI, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox.
+Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, approval UI, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox.
 
 ## 2. Component Flow
 
@@ -66,19 +74,26 @@ CLI start
   │    ├─ ChangeSetService(workspaceManager, fileService, security, dataDir,
   │    │                    FileChangeSetPolicy(permissions + approvals))
   │    ├─ AgentRegistry(config.agents) → OpenCodeAdapter
-  │    ├─ TaskManager(workspaceManager, registry, approvalService)
+  │    ├─ TaskManager(workspaceManager, registry, approvalService,
+  │    │              store=<dataDir>/tasks)
+  │    ├─ SessionService(<dataDir>/sessions)          # only when Agent enabled
   │    ├─ WorkspaceStatusService(workspaceManager, taskManager)
   │    ├─ ContextService(workspaceManager, fileService, gitService, security, metadata)
   │    └─ HealthService(config)
   │
-  ├─ changeSetService.recoverPendingChangesets()
-  │    └─ scan <dataDir>/changesets; roll back/clean only validated transactions
-  │
   └─ startBridgeServer({ config, services })
+       ├─ changeSetService.recoverPendingChangesets()
+       │    └─ scan <dataDir>/changesets; roll back/clean only validated transactions
+       ├─ taskManager.initialize()
+       │    └─ scan <dataDir>/tasks; active tasks → interrupted; no auto retry
+       ├─ sessionService.initialize()
+       │    └─ scan <dataDir>/sessions; reconcile current task; no auto resume
        ├─ createBridgeMcpHandler(services)
        ├─ node:http server (loopback)
-       └─ per request → new McpServer → register 23 tools
+       └─ per request → new McpServer → register 27 tools, or 33 with sessions
 ```
+
+Startup recovery failures are logged by category and do not prevent the HTTP server from starting. Task recovery runs before session reconciliation so a session can observe the recovered `interrupted` status.
 
 ### 2.2 Tool Invocation
 
@@ -95,7 +110,8 @@ POST /mcp
        ├─ resolveWorkspacePath(...)          # relative path + blocked + symlink + realpath
        ├─ FileService / ChangeSetService / ContextService / WorkspaceStatusService
        │   or GitService
-       │   or TaskManager.submit/status/cancel → OpenCodeAdapter
+       │   or TaskManager.submit/status/cancel/logs/result/list → OpenCodeAdapter
+       │   or SessionService.create/list/info/prompt/messages/close → TaskManager
        └─ toolOk / toolError (safe details only)
 ```
 
@@ -153,7 +169,7 @@ A no-op `file_patch` returns `changed: false` before the approval step and does 
 ### 2.5 Agent Approval Flow
 
 ```text
-agent_run(workspaceId, prompt, mode?, approvalId?)
+agent_run(workspaceId, prompt, mode?, approvalId?, idempotencyKey?)
   │
   ├─ workspaceManager.require + adapter lookup
   ├─ mode = request mode ?? configured agent mode
@@ -163,12 +179,42 @@ agent_run(workspaceId, prompt, mode?, approvalId?)
   │    ├─ create apr_<uuid> bound to workspace/agent/mode/prompt hash
   │    └─ throw APPROVAL_REQUIRED { approvalId, paramsHash }
   ├─ approvalId ── consume against the exact hash
-  ├─ concurrency/task limit check
-  ├─ store task_<uuid> in memory and run in background
-  └─ OpenCodeAdapter(per-run mode, fixed args, shell=false, process-tree cleanup)
+  ├─ idempotency replay ── same key + request hash returns the existing task;
+  │                          different request returns IDEMPOTENCY_CONFLICT
+  ├─ persist task_<uuid> metadata + lifecycle event
+  ├─ run now if a concurrency slot is free; otherwise queue FIFO as queued
+  ├─ OpenCodeAdapter(per-run mode, fixed args, shell=false, process-tree cleanup)
+  └─ persist terminal metadata/result + lifecycle event
 ```
 
-### 2.6 Workspace Context Flow
+The prompt is kept only in memory for queued/running execution and is cleared when the task finishes; it is never written to `meta.json`, `events.ndjson`, `result.json`, or session records. Task output and text/tool events are persisted and may contain model output or prompt fragments.
+
+### 2.6 Session Flow
+
+```text
+agent_session_create(workspaceId, agentId?, title?, mode?)
+  │
+  ├─ workspaceManager.require + registered agent lookup
+  ├─ mode = request mode ?? agent default mode
+  ├─ allocate public ags_<uuid> and internal native ses_<uuid>
+  └─ persist <dataDir>/sessions/<ags_uuid>.json
+
+agent_session_prompt(sessionId, prompt, approvalId?)
+  │
+  ├─ refresh session against TaskManager
+  ├─ closed ── SESSION_CLOSED; recovery_failed ── SESSION_RECOVERY_FAILED
+  ├─ current active task ── SESSION_BUSY
+  ├─ submit task with fixed workspace/agent/mode + sessionId + nativeSessionId
+  ├─ Agent policy/approval is checked by TaskManager
+  └─ persist currentTaskId; return the sanitized session task snapshot
+
+agent_session_messages(sessionId)
+  └─ oldest-first Bridge task summaries, not the native transcript
+```
+
+Session mutations are serialized in-process, so two concurrent prompts cannot both start. `agent_session_close` requires no current task; closing is idempotent. The internal native id is persisted but never included in a public summary, info, message, or task snapshot. On restart, an active task is already `interrupted` from TaskManager recovery; session reconciliation clears `currentTaskId`, sets `lastTaskStatus`, and returns the session to `active`. It never submits a new task automatically.
+
+### 2.7 Workspace Context Flow
 
 ```text
 workspace_context
@@ -203,13 +249,15 @@ It remains a **modular monolith**: single process, single repository, directorie
 | `src/core/health.ts` | Transport-agnostic `HealthService`; appends capabilities when the Agent is enabled |
 | `src/core/workspace` | `WorkspaceManager`, v5 permissions, path safety, workspace types |
 | `src/approval` | File-backed one-shot approval records, stable params hash, TTL/status transitions, CLI formatting |
-| `src/agents` | `AgentAdapter`, registry, OpenCode adapter, process cleanup, in-memory TaskManager |
+| `src/agents` | `AgentAdapter`, registry, OpenCode adapter, process cleanup, TaskManager (queue, lifecycle, logs/results, recovery) |
+| `src/tasks` | Task contracts, file-backed TaskStore (`<dataDir>/tasks`), ordered events/results, in-memory store for tests |
+| `src/sessions` | Persisted Bridge session records, public/native id mapping, one-active-task SessionService, restart reconciliation |
 | `src/services/filesystem` | File tree/read/batch/write/patch/find/search/stat, ChangeSet, journal, shared walker/output budget |
 | `src/services/context` | Bounded AGENTS.md/README/explicit-file context, optional metadata, cursor pagination |
 | `src/services/workspace` | Live workspace status/availability/permission snapshots |
 | `src/services/git` | Read-only Git status/diff/log/show/branch list; ref/OID validation and Git hardening |
 | `src/services/process` | `runCommand` (Git) and `probeCommand` (doctor) |
-| `src/mcp` | MCP server factory, HTTP transport, shared service construction, tool registration, result wrapping |
+| `src/mcp` | MCP server factory, HTTP transport, shared service construction, task/session/Agent tool registration, result wrapping |
 | `src/shared` | Errors, safe details, logging, redaction, version constants |
 | `src/tunnel` | Official `tunnel-client` release download/verification, `TunnelSupervisor` start/stop and health state |
 
@@ -409,35 +457,78 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - `AgentAdapter` is the only execution interface: `id`, `name`, `mode`, `run(request)`. Future adapters do not change the MCP tool schema.
 - `AgentRegistry` registers adapters and descriptors; when `enabled=false` the list item remains, but `get()` returns `AGENT_DISABLED`.
 - Current `OpenCodeAdapter`:
-  - Fixed arguments `run --standalone --format json --agent <plan|build> --archived --title ... -- <prompt>`; does not pass `--auto`.
-  - Uses `request.mode ?? config.mode`, so `agent_run.mode` selects plan/build per task.
+  - Fixed arguments `run --standalone --format json --agent <plan|build>`; for a one-off task it adds `--archived`, for a managed session it adds `--session <ses_id>` and omits `--archived`; then `--title ... [--model ...] -- <prompt>`. It does not pass `--auto`.
+  - Uses `request.mode ?? config.mode`, so `agent_run.mode` and the session's fixed mode select plan/build per task.
   - `spawn` uses `shell: false`, `cwd=workspace root`, `windowsHide`; POSIX uses a separate process group.
   - Parses JSON lines: `text` accumulates text, `tool_use` records only tool names, `error` maps to `AGENT_PROVIDER_ERROR`.
   - Final text is limited by `maxOutputBytes`; the raw event stream has a separate 32 MiB limit.
   - The workspace root is replaced with `<workspace>` in text; error messages are further scrubbed of home directories/whitespace.
   - Timeout, cancellation, and output overflow call `killProcessTree`; Windows uses `taskkill /T /F`, POSIX uses a process-group `SIGKILL`.
-- `TaskManager` is an in-memory state machine: `running → succeeded | failed | cancelled`.
-  - On submission, re-runs `WorkspaceManager.require` and checks `agent.plan` or `agent.build` for the selected mode.
-  - If the policy is `approval`, it creates/consumes a local approval bound to workspace/agent/mode/prompt hash.
-  - The concurrency limit comes from `agents.opencode.maxConcurrent`; there is no queue.
-  - Task IDs are `task_<uuid>`; snapshots contain no prompt, absolute paths, session id, or pid.
-  - Partial text and tool names can be polled; final output is subject to limits.
-  - At most 100 tasks, with completed tasks evicted after 1 hour; `shutdown()` cancels running tasks and waits at most 5 seconds.
+  - Real OpenCode native `--session` resume has **not** been verified; argument selection is covered by tests, and the earlier real tasks used one-off `--archived` runs.
+
+### 11.1 TaskStore
+
+`src/tasks/store.ts` implements the file-backed store and an in-memory test equivalent:
+
+```text
+<dataDir>/tasks/<taskId>/meta.json       # strict TaskMeta: status, timing, output, tools, error, ids
+<dataDir>/tasks/<taskId>/events.ndjson   # one JSON TaskLogEntry per line, ordered by sequence
+<dataDir>/tasks/<taskId>/result.json     # terminal TaskResult, written on completion/failure/cancel
+```
+
+- Task ids must match `task_<uuid>` before any path is built. Task directories must be real directories; symlinked directories or record files are rejected.
+- `meta.json` and `result.json` use a same-directory temporary file + `fsync` + `rename`; events are appended and `fsync`ed. Directories are `0700`, files `0600` best effort.
+- Metadata is strict: unknown fields are rejected, and there is no prompt, native session id, pid, absolute path, or workspace root field.
+- Event text is capped at 16 KiB per event. Log types are `lifecycle`, `text`, `tool`, `stdout`, `stderr`, and `diagnostic`; `stdout`/`stderr` are reserved for the unimplemented command slice. Tool names and error codes are validated before persistence.
+- `recover()` rewrites any queued/running/awaiting/cancelling task as `interrupted`, sets `error.code = TASK_INTERRUPTED`, sets `finishedAt`/`durationMs`, and appends a recovery lifecycle event. It never re-runs the task.
+- Corrupt records are skipped during listing (logged) and fail direct reads with `TASK_STORE_CORRUPT`. Store failures use `TASK_STORE_ERROR`; duplicate creation uses `TASK_STORE_CONFLICT`.
+- There is **no disk pruning**. The store never deletes task directories; only the in-memory TaskManager applies `maxTasks`/retention.
+
+### 11.2 TaskManager
+
+`src/agents/task-manager.ts` is the lifecycle and MCP-facing task service:
+
+- **Submission**: validates the workspace/agent, mode policy, optional approval, idempotency key, and optional Bridge session id. It persists the initial metadata before running.
+- **Queue**: FIFO. A task starts immediately when no task is running and the global `agents.opencode.maxConcurrent` slot is free; otherwise it is `queued`. `AGENT_BUSY` is returned only when the in-memory `maxTasks` limit is reached and no terminal, non-idempotent record can be evicted.
+- **Statuses**: `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, `interrupted`. Agent approval is resolved synchronously before queueing, so the current Agent path does not leave a task in `awaiting_approval`.
+- **Idempotency**: an optional key plus a SHA-256 request hash of workspace/agent/mode/session/prompt. Only the key and hash are persisted, never the prompt. A replay with the same key and hash returns the existing snapshot; a different request returns `IDEMPOTENCY_CONFLICT`.
+- **Logs**: each text/tool/lifecycle event is appended in memory and to `events.ndjson`. `task_logs` merges store and memory by sequence, filters `afterSeq`, and returns up to the requested limit. Log text may contain model output or prompt fragments and is sensitive.
+- **Results**: `task_result` returns the current/final structured result from the record; terminal results are also written to `result.json`. Output is capped by `agents.opencode.maxOutputBytes`; `outputTruncated` records truncation.
+- **List**: newest first by `createdAt` then `taskId`, with optional workspace/status/type filters and an opaque base64url offset cursor. Limit 1–100, default 50. An invalid cursor returns `TASK_CURSOR_INVALID`. `task_list` deliberately omits task `output` and returns summary fields (`outputTruncated` remains); use `task_result` for output. `taskType: "command"` is accepted but no command tasks exist.
+- **Cancel**: queued tasks are cancelled immediately; running/cancelling tasks abort the controller and enter `cancelling`, then `cancelled` after process-tree termination. Terminal tasks are idempotent.
+- **Retry**: not an MCP tool. Agent prompts are not persisted, so `retry()` returns `TASK_NOT_RETRYABLE` for agent tasks; command retry is not implemented.
+- **Retention**: at most 100 in-memory records by default; terminal records without an idempotency key are evicted after 1 hour. This does not delete files. `shutdown()` cancels queued/running work, waits at most 5 seconds, and never restarts work.
+- **Snapshots**: `taskId`, agent/workspace ids, mode, status, timestamps, output/truncation, tool names, cancel flag, optional error/exit code, and Bridge `sessionId` when present. They never contain prompts, native session ids, pids, or absolute paths. `taskType` is omitted for agent tasks.
+
+### 11.3 SessionService
+
+`src/sessions/service.ts` manages Bridge sessions:
+
+- A session has a public `ags_<uuid>` id and an internal native `ses_<uuid>` id. The native id is persisted but never returned by summaries, info, messages, or task snapshots.
+- `create` resolves the workspace and a registered agent, fixes the mode (request override or agent default), validates a 1–200 character title without control characters, and writes `<dataDir>/sessions/<ags_uuid>.json` atomically.
+- `prompt` requires an active session, refreshes it against the task manager, checks the one-active-task invariant, revalidates the workspace/agent, and submits with the session's fixed mode plus native id. The Agent policy and approval are still enforced by TaskManager. Success returns a sanitized session task snapshot (no `cancelRequested`, `exitCode`, `durationMs`, `queuedAt`, or `commandId`), not the full `agent_run` snapshot.
+- `messages` returns oldest-first Bridge task summaries (`taskId`, status, createdAt, output, truncation, tools, error), not the native transcript. Limit 1–100, default 50; output is capped at 16 KiB per message and 256 KiB per page, setting `outputTruncated` when cut. The cursor is `[createdAt, taskId]` encoded as base64url. An invalid cursor returns `SESSION_INVALID`.
+- `close` is idempotent, but refuses a session with an active task (`SESSION_BUSY`). Session statuses are `active`, `running`, `closed`, and `recovery_failed`.
+- All mutations are serialized through an in-process queue. Invalid input, ids, modes, titles, or cursors return `SESSION_INVALID`; missing sessions `SESSION_NOT_FOUND`; closed sessions `SESSION_CLOSED`.
+- On initialization, each record is refreshed. A current task that is terminal or no longer known clears `currentTaskId`, sets `lastTaskStatus` (including `interrupted`), and returns the session to `active`. An unreadable task state marks `recovery_failed`; a later successful refresh can recover it. No task is submitted automatically and there is no resume/attach tool.
+- Corrupt session records are skipped and logged during listing; they are not deleted.
+
 - The child-process environment removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual variable name specified by `authTokenEnv` in the configuration; provider credentials are preserved.
 - The Agent still runs under the user's OS permissions and is not a sandbox; `plan` only restricts OpenCode tools, not its file-read scope. `build` is local code execution and auto-approves its own file/shell tools.
-- There is no Session persistence in Bridge; each run is standalone and task state is lost on restart.
+- Tasks and sessions are now persistent, but there is no SQLite, task event stream, audit log, or disk retention policy. Real native session resume and real ChatGPT invocation remain unverified.
 
 ## 12. MCP Layer and Stateless Design
 
 - `createBridgeMcpHandler(services)` uses the `createMcpHandler` factory.
 - **A new `McpServer` is created for every HTTP request**; tool registration happens inside the factory.
-- Shared services: `WorkspaceManager`, `FileService`, `ChangeSetService`, `ApprovalService`, `GitService`, `ContextService`, `WorkspaceStatusService`, `AgentRegistry`, `TaskManager`, `HealthService`.
-- The application layer keeps no per-connection session state; file/Git/context calls do not depend on the previous call; Agent tasks are linked by explicit task id; ChangeSets have explicit transaction ids.
+- Shared services: `WorkspaceManager`, `FileService`, `ChangeSetService`, `ApprovalService`, `GitService`, `ContextService`, `WorkspaceStatusService`, `AgentRegistry`, `TaskManager`, optional `SessionService`, `HealthService`.
+- The application layer keeps no per-connection session state; file/Git/context calls do not depend on the previous call; Agent tasks are linked by explicit task id; Bridge sessions by explicit `ags_` id; ChangeSets have explicit transaction ids.
+- Tool count is **27 by default**: the previous 23 plus `task_list`, `task_logs`, `task_result`, `task_cancel`. When `agents.opencode.enabled=true`, six session tools are registered, for **33 total**. The session tools are absent, not denied, when the Agent is disabled.
 - Success result: `content[0].text` + `structuredContent`; error result: `isError: true` + `{ error: { code, message, details? } }` in `content[0].text`.
 - Error details may carry safe machine-readable values (`approvalId`, `paramsHash`, `currentHash`, `transactionId`, limits, counts, and sanitized conflict objects). `tool-result.ts` drops path/token/secret/prompt/content keys, sanitizes path-like strings, retains safe nested object arrays (arrays capped at 50, depth limited), and never carries file content.
 - Error messages go through the absolute-path fallback scrubbing in `tool-result.ts`; the service layer also keeps error messages path-free (Agent output is model data and gets separate root replacement).
 - `maxToolInputElements=10,000`; input schemas are strict and unknown fields are rejected.
-- The 23-tool schema JSON currently measures approximately **50.7 KB**, above an earlier 35 KB target. That target is not met and there is no further module gating yet.
+- Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**. The earlier 35 KB target is not met; no module gating exists beyond registering session tools only with the enabled Agent.
 
 ## 13. Configuration v5 and Migration
 
@@ -459,7 +550,8 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - Strict schema: unknown fields, duplicate workspace ids, invalid permissions, `allowOutsideWorkspace=true`, `command.arbitrary != deny`, and invalid Agent/Tunnel/approval configuration are all rejected.
 - Environment variable overrides are limited to host/port/log level; `workspace` commands use `loadConfigFile` and do not write environment overrides into the configuration.
 - `tunnel.runtimeKey` is a plaintext local convenience mode; it does not enter logs/health/MCP output, but the same user can read the configuration.
-- `command.*` and `artifact.*` are permission placeholders only; no command/artifact/session/audit/event tools exist.
+- Configuration remains v5; v0.4.0 adds no configuration fields. Task/session storage is data under `<dataDir>`, not a `tasks`/`sessions` configuration section.
+- `command.*` and `artifact.*` are permission placeholders only; no command/artifact/audit/event tools exist. Task and session tools are implemented as documented.
 - `.npmrc` pins the public npm registry; `bun.lock` contains no internal registry URLs.
 
 ## 14. Key Designs and ADRs
@@ -470,7 +562,7 @@ The journal makes failures identifiable and recoverable, but it does not provide
 
 **Rationale**: Implements MCP `2026-07-28` and 2025-era stateless compatibility; provides `createMcpHandler`, `registerTool`, `toNodeHandler`, and Host/Origin validation.
 
-**Consequences**: SDK upgrades require regression testing on both modern/legacy paths. Vitest covers modern/legacy now; an MCP Inspector 2.17.0 rerun is required before release or after SDK/tool-surface changes. The earlier Inspector check covered the prior 17-tool surface and was not rerun for v0.3.0.
+**Consequences**: SDK upgrades require regression testing on both modern/legacy paths. Vitest covers modern/legacy now; an MCP Inspector 2.17.0 rerun is required before release or after SDK/tool-surface changes. The earlier Inspector check covered the prior 17-tool surface and was not rerun for v0.3.0 or v0.4.0.
 
 ### ADR-002: Stateless MCP Handler
 
@@ -478,7 +570,7 @@ The journal makes failures identifiable and recoverable, but it does not provide
 
 **Rationale**: Remote clients may reconnect/retry/be rescheduled by the Tunnel; file/Git/context calls do not depend on connection state.
 
-**Consequences**: Cannot rely on "the previous call"; long Agent tasks need explicit task IDs; ChangeSets need explicit journal ids. Shared task/session persistence remains future work.
+**Consequences**: Cannot rely on "the previous call"; long Agent tasks need explicit task IDs; Bridge sessions need explicit `ags_` IDs; ChangeSets need explicit journal ids. Task/session state is file-backed and explicitly keyed, not per-connection state.
 
 ### ADR-003: Pure `node:http` + `toNodeHandler`
 
@@ -570,19 +662,19 @@ The journal makes failures identifiable and recoverable, but it does not provide
 
 ### ADR-014: OpenCode as the First AgentAdapter
 
-**Decision**: Integrate via `opencode run --standalone --format json --agent <plan|build>`; `plan` by default; `build` must be explicitly permitted and may require approval; do not pass `--auto`. The mode can be selected per task.
+**Decision**: Integrate via `opencode run --standalone --format json --agent <plan|build>`; `plan` by default; `build` must be explicitly permitted and may require approval; do not pass `--auto`. The mode can be selected per task. One-off `agent_run` tasks pass `--archived`; managed sessions pass `--session <native ses_id>` and omit `--archived`.
 
-**Rationale**: The CLI's JSON lines provide text, tool names, and error events, and Bridge can own the lifecycle; `--standalone` lets the CLI own its server child process, making it easier to terminate the whole process tree. Compared with calling an unstable internal HTTP API directly, the CLI contract is easier to test at the process level.
+**Rationale**: The CLI's JSON lines provide text, tool names, and error events, and Bridge can own the lifecycle; `--standalone` lets the CLI own its server child process, making it easier to terminate the whole process tree. Compared with calling an unstable internal HTTP API directly, the CLI contract is easier to test at the process level. `--session` is the documented continuation mechanism for the managed-session slice.
 
-**Consequences**: The adapter depends on the arguments and event format of `opencode-cli 2.4.4`; upgrades require rerunning real tasks. `build` auto-approves file and shell tools in non-interactive mode and must be treated as local code execution.
+**Consequences**: The adapter depends on the arguments and event format of `opencode-cli 2.4.4`; upgrades require rerunning real tasks. `build` auto-approves file and shell tools in non-interactive mode and must be treated as local code execution. Real native `--session` resume has not been verified against OpenCode; only argument selection and fake-process behavior are tested.
 
-### ADR-015: In-Memory TaskManager, Asynchronous Task ID
+### ADR-015: File-Backed Task Store and Asynchronous Task ID
 
-**Decision**: `agent_run` immediately returns `task_<uuid>`; status/output are polled via `agent_task_status`; tasks are kept in memory only, at most 100, with completed tasks evicted after 1 hour; `shutdown` cancels running tasks.
+**Decision**: `agent_run` immediately returns `task_<uuid>`; status/output/logs/results are read by task id. Task metadata, ordered events, and terminal results are persisted under `<dataDir>/tasks/<taskId>/` with atomic metadata/result writes and an append-only NDJSON event log. Active tasks recovered after restart become `interrupted`; they are never retried automatically. In-memory limits remain for fast listing (`maxTasks` 100, 1-hour terminal retention), but they do not prune disk.
 
-**Rationale**: The Tunnel has a 120-second absolute deadline, and the Bridge HTTP request timeout is 30 seconds; long tasks cannot occupy a synchronous request. The current release avoids introducing SQLite/migrations first and stays testable.
+**Rationale**: The Tunnel has a 120-second absolute deadline, and the Bridge HTTP request timeout is 30 seconds; long tasks cannot occupy a synchronous request. A small file store provides durable history and crash identification without introducing SQLite, schema migrations, or a database dependency in this slice. Keeping the prompt out of the store preserves the existing privacy boundary.
 
-**Consequences**: Restarts lose task history; no cross-process recovery; no event stream. Phase 2 needs persistence and must mark incomplete tasks `interrupted`, without automatically retrying operations with side effects.
+**Consequences**: Task history survives restart, but there is no event stream, cross-process locking, or disk retention policy; directories grow until an operator removes them. Corrupt records are skipped or reported without deletion. Recovery cannot resume execution, and because prompts are not persisted, agent tasks cannot be retried.
 
 ### ADR-016: Agent Process Tree, Environment, and Output Boundaries
 
@@ -607,6 +699,38 @@ The journal makes failures identifiable and recoverable, but it does not provide
 **Rationale**: Passing raw refs to Git invites option injection/ambiguity; `git_show` uses `<oid>:<path>` object-spec syntax, so a colon in a path can change the object being read. Resolving first also makes cursor pagination deterministic.
 
 **Consequences**: Invalid/ambiguous refs return `INVALID_REF`; `git_show` rejects some otherwise valid filenames containing `:`; log pagination fails closed if the ref disappears or moves.
+
+### ADR-019: File Store, Not SQLite, for the First Persistence Slice
+
+**Decision**: Persist tasks and sessions as per-record files with atomic writes instead of introducing SQLite. Tasks use one directory per task with `meta.json`, append-only `events.ndjson`, and `result.json`; sessions use one JSON file per session.
+
+**Rationale**: The first slice needs durable history, ordered events, and restart recovery without a migration framework or a new dependency. Files are inspectable, testable, and consistent with approvals/ChangeSets. SQLite would add schema/versioning, locking, and backup/corruption decisions that are not yet designed.
+
+**Consequences**: There are no cross-record transactions, indexes, or server-side queries; listing loads all records into memory. Corrupt records are skipped/reported, not repaired. Task/session data can grow without bound because no disk retention policy exists. SQLite remains unimplemented and is not a commitment.
+
+### ADR-020: One Active Task per Bridge Session
+
+**Decision**: A session allows at most one task in `queued`, `running`, `awaiting_approval`, or `cancelling`. `agent_session_prompt` returns `SESSION_BUSY` while one is active, and `agent_session_close` refuses a busy session. Session mutations are serialized in-process.
+
+**Rationale**: OpenCode's `--session` continuation is expected to be sequential; allowing overlapping native prompts would make transcript ordering, cancellation, and error attribution ambiguous. A single active task also gives a clear lifecycle for `currentTaskId`.
+
+**Consequences**: Callers must poll/wait or cancel before the next prompt. Multiple concurrent conversations require multiple sessions. There is no queue per session (the global task queue still applies), and no resume/attach/abort tool.
+
+### ADR-021: Keep Prompts Out of Durable Storage
+
+**Decision**: Prompt text remains memory-only for queued/running execution. Task metadata, events, results, session records, snapshots, and logs never intentionally store the prompt. Task logs/results may still contain model output or prompt fragments and are documented as sensitive.
+
+**Rationale**: The prior privacy boundary excluded prompts from task snapshots; persisting them would broaden the data-at-rest and Tunnel exposure without an explicit user-facing design. A request hash is sufficient for idempotency; a prompt is not needed for listing, logs, results, or recovery.
+
+**Consequences**: Agent tasks cannot be retried after completion/restart (`TASK_NOT_RETRYABLE`); recovery can only mark them `interrupted`. Operators cannot reconstruct the exact prompt from Bridge storage. Model output/log text can still contain fragments of the prompt.
+
+### ADR-022: Native Session Resume Is Unverified
+
+**Decision**: Implement the managed-session mapping and pass `--session <native ses_id>` for session tasks, while explicitly marking real native resume as unverified. One-off tasks keep `--archived` behavior.
+
+**Rationale**: The adapter's argument contract is known from `opencode-cli 2.4.4`, but this environment did not execute a real resumable OpenCode session. Claiming verified resume would overstate the evidence.
+
+**Consequences**: Managed sessions are usable as Bridge task grouping and are tested with fake processes and persistence, but real OpenCode continuation may differ by version. Upgrade verification must include a real `--session` resume test before the claim changes.
 
 ## 15. Request Lifecycle Examples
 
@@ -651,26 +775,37 @@ The journal makes failures identifiable and recoverable, but it does not provide
 1. Passes through the transport layer.
 2. `TaskManager.submit` → `workspaceManager.require` → `agent.plan`/`agent.build` policy.
 3. If the policy is `approval`, creates/consumes a local approval bound to workspace/agent/mode/prompt.
-4. Checks `maxConcurrent` and the task count limit; generates `task_<uuid>` and a snapshot, immediately returning `running`.
-5. Calls `OpenCodeAdapter.run` in the background with the per-run mode: fixed arguments, `shell: false`, cwd set to the canonical workspace root, sanitized env.
-6. Parses JSON line by line: text/tool names/errors; workspace root replacement; timeout/cancellation/overflow terminates the process tree.
-7. `agent_task_status` returns the in-memory snapshot; `agent_task_cancel` triggers the AbortSignal and terminates the process tree.
-8. On Bridge shutdown, `TaskManager.shutdown()` cancels running tasks and waits at most 5 seconds.
+4. Applies idempotency lookup, generates `task_<uuid>`, persists metadata/lifecycle, and either starts it or queues it FIFO.
+5. Calls `OpenCodeAdapter.run` in the background with the per-run mode: fixed arguments, `shell: false`, cwd set to the canonical workspace root, sanitized env, `--archived` for one-off tasks.
+6. Parses JSON line by line: text/tool names/errors; workspace root replacement; timeout/cancellation/overflow terminates the process tree. Text/tool events are persisted as task logs.
+7. `agent_task_status`/`task_result` read the snapshot/result; `task_logs` pages events; `agent_task_cancel`/`task_cancel` triggers the AbortSignal and process-tree termination.
+8. Terminal metadata/result are persisted. On Bridge shutdown, `TaskManager.shutdown()` cancels running tasks and waits at most 5 seconds.
+
+### `agent_session_prompt`
+
+1. Passes through the transport layer.
+2. `SessionService.prompt` → refresh against TaskManager → closed/recovery/one-active-task checks.
+3. Submits through TaskManager with the session's fixed workspace/agent/mode and the internal native `ses_` id.
+4. `OpenCodeAdapter` passes `--session <ses_id>` (no `--archived`) and the session title.
+5. The returned task snapshot includes the Bridge `sessionId` but never the native id or prompt.
+6. Messages are generated from task summaries, not a native transcript; close requires idle.
 
 ## 16. Known Limitations
 
 - No TLS, no multi-user, no fine-grained identity authorization; the token is a single shared secret.
-- No local rate limiting, audit logs, or alerting.
-- No task/session persistence; tasks and sessions are lost on restart.
-- No Command, Artifact, Session, Audit, or Event tools. `command.*` and `artifact.*` are reserved permissions.
+- No local rate limiting, audit logs, event stream, or alerting.
+- Task/session history is file-backed, but there is no disk pruning/retention policy; in-memory eviction does not delete files. There is no SQLite or cross-process locking.
+- No Command, Artifact, Audit, or Event tools. `command.*` and `artifact.*` are reserved permissions.
 - No Git write/stage/commit tools; `git.stage`/`git.commit` are reserved and unimplemented.
 - ChangeSets are not database transactions; rollback/recovery are best effort, external races remain, and delete is a soft delete to local trash.
 - Local approvals are plaintext, same-user-tamperable, one-shot records without signatures or audit.
+- Task/session files are plaintext and may contain model output, file content, or prompt fragments; prompts themselves are not persisted. Same-user processes can read the files.
 - The Agent is not an OS sandbox: `plan` only restricts OpenCode tools, not its read scope; `build` auto-approves file and shell tools.
 - Path validation has TOCTOU; hard links are not explicitly rejected; other Windows reparse points/Unicode normalization are not fully covered.
 - Read-only Git hardening disables attributes, which may affect eol/encoding/diff attributes; Git versions/configuration/child-process cleanup remain residual risks.
 - Agent process-tree cleanup and output redaction are best effort; the model/provider may persist prompts and file contents.
+- Real OpenCode native `--session` resume is unverified; managed sessions are tested with fake processes and persistence only.
 - The local body limit defaults to 4 MiB (`max(4 MiB, 2×maxFileBytes)`), smaller than the Tunnel's 10 MiB envelope; `requestTimeout` is 30 seconds, shorter than the Tunnel's 120-second deadline.
 - Under Bun 1.3.10, `runtime.node` is the Node-compatible version emulated by Bun, not the host Node version.
 - The macOS/Linux configuration/path/Agent logic has unit tests, but no full runtime smoke test; Windows is the primary platform.
-- The 23-tool schema JSON is approximately 50.7 KB, above the earlier 35 KB target; that target is not met.
+- Tool schema JSON is approximately 59.5 KB for 27 tools and 70.9 KB for 33 tools, above the earlier 35 KB target; that target is not met.

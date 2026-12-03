@@ -108,17 +108,13 @@ export class OpenCodeAdapter implements AgentAdapter {
 
     const startedAt = Date.now();
     const mode = request.mode ?? this.config.mode;
-    const args = [
-      "run",
-      "--standalone",
-      "--format",
-      "json",
-      "--agent",
-      mode,
-      "--archived",
-      "--title",
-      "agent-bridge task",
-    ];
+    const args = ["run", "--standalone", "--format", "json", "--agent", mode];
+    if (request.nativeSessionId === undefined) {
+      args.push("--archived");
+    } else {
+      args.push("--session", request.nativeSessionId);
+    }
+    args.push("--title", request.title ?? "agent-bridge task");
     if (this.config.model.length > 0) args.push("--model", this.config.model);
     args.push("--", request.prompt);
 

@@ -10,9 +10,19 @@ import {
 import { createSilentLogger } from "../../src/shared/logger.js";
 import { CAPABILITIES } from "../../src/shared/version.js";
 import { httpRequest } from "../helpers/http.js";
+import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const TOKEN = "phase0-integration-token-42";
 const silentLogger = createSilentLogger();
+let dataDir: string;
+
+beforeAll(async () => {
+  dataDir = await makeTempDirectory("agent-bridge-phase1-mcp-data-");
+});
+
+afterAll(async () => {
+  await cleanupTempDirectories([dataDir]);
+});
 
 const READ_ONLY_TOOLS = [
   "bridge_health",
@@ -33,6 +43,9 @@ const READ_ONLY_TOOLS = [
   "git_branch_list",
   "agent_list",
   "agent_task_status",
+  "task_list",
+  "task_logs",
+  "task_result",
 ] as const;
 
 const WRITE_TOOLS = [
@@ -41,6 +54,7 @@ const WRITE_TOOLS = [
   "file_apply_changes",
   "agent_run",
   "agent_task_cancel",
+  "task_cancel",
 ] as const;
 
 const EXPECTED_TOOL_NAMES = [...READ_ONLY_TOOLS, ...WRITE_TOOLS];
@@ -116,7 +130,7 @@ async function expectBridgeTools(client: Client): Promise<void> {
       });
       continue;
     }
-    if (name === "agent_task_cancel") {
+    if (name === "agent_task_cancel" || name === "task_cancel") {
       expect(candidate?.annotations, name).toMatchObject({
         readOnlyHint: false,
         destructiveHint: false,
@@ -138,7 +152,7 @@ async function expectBridgeTools(client: Client): Promise<void> {
   expect(result.structuredContent).toMatchObject({
     status: "ok",
     name: "agent-bridge",
-    version: "0.3.0",
+    version: "0.4.0",
     transport: "streamable-http",
     protocol: { modern: "2026-07-28", legacy: "stateless" },
     tunnel: { enabled: false, state: "disabled" },
@@ -154,7 +168,12 @@ describe("Streamable HTTP server", () => {
   let running: RunningBridgeServer;
 
   beforeAll(async () => {
-    running = await startBridgeServer({ config: testConfig(), env: {}, logger: silentLogger });
+    running = await startBridgeServer({
+      config: testConfig(),
+      env: {},
+      logger: silentLogger,
+      dataDir,
+    });
   });
 
   afterAll(async () => {
@@ -227,7 +246,7 @@ describe("Streamable HTTP server", () => {
     expect(body).toMatchObject({
       status: "ok",
       name: "agent-bridge",
-      version: "0.3.0",
+      version: "0.4.0",
       transport: "streamable-http",
       capabilities: CAPABILITIES,
     });
@@ -256,7 +275,12 @@ describe("Streamable HTTP server", () => {
   });
 
   it("closes the listener gracefully", async () => {
-    const local = await startBridgeServer({ config: testConfig(), env: {}, logger: silentLogger });
+    const local = await startBridgeServer({
+      config: testConfig(),
+      env: {},
+      logger: silentLogger,
+      dataDir,
+    });
 
     const before = await httpRequest(local.healthUrl);
     expect(before.status).toBe(200);
@@ -274,6 +298,7 @@ describe("token-protected Streamable HTTP server", () => {
       config: testConfig(),
       env: { AGENT_BRIDGE_HTTP_TOKEN: TOKEN },
       logger: silentLogger,
+      dataDir,
     });
   });
 

@@ -120,7 +120,7 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.3.0
+Agent Bridge 0.4.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running (tunnel-client running)
@@ -161,10 +161,10 @@ When using the Tunnel, the following content passes through OpenAI:
 
 - File contents, batch reads, workspace context (AGENTS.md/README/explicit files), search results, Git diffs/show/log/ref lists
 - Written content, ChangeSet plans/conflicts/results, and approval ids/parameter hashes passed as tool arguments/errors
-- Agent prompts and model output
-- Tool parameters/errors
+- Agent prompts and model output, task logs/results, task summaries, and session summaries/messages
+- Task/session ids and tool parameters/errors
 
-When the Agent is enabled, prompts and the content OpenCode reads/sends are also sent to the configured model provider. Local approval records, ChangeSet journals/backups, and trash stay on the local disk unless their content is explicitly included in a tool argument/response.
+Task logs/results are persisted locally and may contain model output, file content, or prompt fragments; the prompt itself is not persisted by Bridge. When the Agent is enabled, prompts and the content OpenCode reads/sends are also sent to the configured model provider. Local approval records, task/session files, ChangeSet journals/backups, and trash stay on the local disk unless their content is explicitly included in a tool argument/response.
 
 ## 5. Limits
 
@@ -190,6 +190,9 @@ Bridge side:
 | Agent prompt | Maximum 16,384 characters |
 | Agent timeout | 600 seconds by default |
 | Agent output | 1 MiB by default |
+| Task logs | 100 entries per page (MCP), 16 KiB per event |
+| Session messages | 100 messages per page; 16 KiB per message; 256 KiB per page |
+| Task list | Summaries only (no `output`); up to 100 per page |
 | Request timeout | 30 seconds |
 | Git child-process timeout | 10 seconds |
 

@@ -562,17 +562,36 @@ export const agentRunInputSchema = z
       .max(128)
       .optional()
       .describe("Local approval id when the workspace requires approval for this mode."),
+    idempotencyKey: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/)
+      .optional()
+      .describe("Optional idempotency key for safe client retries."),
   })
   .strict();
 
 export const agentTaskSnapshotSchema = z
   .object({
     taskId: taskIdSchema,
+    taskType: z.enum(["agent", "command"]).optional(),
     agentId: z.string().min(1),
     workspaceId: z.string().min(1),
     mode: z.enum(["plan", "build"]).optional(),
-    status: z.enum(["running", "succeeded", "failed", "cancelled"]),
+    sessionId: z.string().min(1).optional(),
+    commandId: z.string().min(1).optional(),
+    status: z.enum([
+      "queued",
+      "running",
+      "awaiting_approval",
+      "cancelling",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "timed_out",
+      "interrupted",
+    ]),
     createdAt: z.string().min(1),
+    queuedAt: z.string().min(1).optional(),
     startedAt: z.string().min(1).optional(),
     finishedAt: z.string().min(1).optional(),
     durationMs: z.number().int().nonnegative().optional(),
@@ -580,6 +599,7 @@ export const agentTaskSnapshotSchema = z
     outputTruncated: z.boolean(),
     toolsUsed: z.array(z.string().min(1)).max(50),
     cancelRequested: z.boolean(),
+    exitCode: z.number().int().optional(),
     error: z
       .object({
         code: z.string().min(1),
@@ -622,6 +642,18 @@ export const TOOL_ANNOTATIONS = {
     openWorldHint: true,
   },
   agentCancel: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  sessionWrite: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  sessionClose: {
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,

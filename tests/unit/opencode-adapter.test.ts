@@ -117,6 +117,23 @@ describe("OpenCodeAdapter", () => {
     }
   });
 
+  it("uses --session and skips --archived for a managed session", async () => {
+    const { root, config } = await fixture();
+    const adapter = new OpenCodeAdapter({ config });
+    const result = await adapter.run({
+      workspaceId: "test",
+      workspaceRoot: root,
+      prompt: "inspect",
+      nativeSessionId: "ses_test",
+      title: "Managed session",
+      signal: new AbortController().signal,
+    });
+
+    expect(result.text).toContain("--session|ses_test");
+    expect(result.text).toContain("--title|Managed session");
+    expect(result.text).not.toContain("--archived");
+  });
+
   it("uses build mode only when explicitly configured", async () => {
     const { root, config } = await fixture({ mode: "build" });
     const adapter = new OpenCodeAdapter({ config });

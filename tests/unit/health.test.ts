@@ -81,7 +81,12 @@ describe("HealthService", () => {
       },
     };
     const snapshot = new HealthService({ config: enabled }).snapshot();
-    expect(snapshot.capabilities).toEqual([...CAPABILITIES, "agent.opencode", "agent.tasks"]);
+    expect(snapshot.capabilities).toEqual([
+      ...CAPABILITIES,
+      "agent.opencode",
+      "agent.tasks",
+      "agent.sessions",
+    ]);
   });
 
   it("honors a custom version", () => {

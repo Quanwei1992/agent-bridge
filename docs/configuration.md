@@ -1,6 +1,6 @@
-# Configuration (v0.3.0 / v5)
+# Configuration (v0.4.0 / v5)
 
-The current configuration is a strictly validated JSON file with `version: 5`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
+The current configuration is a strictly validated JSON file with `version: 5`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. **v0.4.0 does not change the configuration version or add new fields.** Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
 `version: 1` / `2` / `3` / `4` files can still be loaded: the loader migrates them to v5 **in memory**, but a plain read does not rewrite the file on disk. `init`, `setup`, the first-run `start` wizard, and `workspace add/remove` write v5 when saving.
 
@@ -26,9 +26,36 @@ $env:AGENT_BRIDGE_HOME = "$env:TEMP\agent-bridge-demo"
 # Approvals:   $env:TEMP\agent-bridge-demo\approvals
 # ChangeSets:  $env:TEMP\agent-bridge-demo\changesets
 # Trash:       $env:TEMP\agent-bridge-demo\trash
+# Tasks:       $env:TEMP\agent-bridge-demo\tasks
+# Sessions:    $env:TEMP\agent-bridge-demo\sessions
 ```
 
 `AGENT_BRIDGE_HOME` is trimmed; a relative path technically works, but an absolute path is recommended to avoid resolving to different locations from different working directories. This variable affects config/data directory resolution for `init`, `start`, `status`, `doctor`, and the approval/workspace commands.
+
+### 1.1 Data Directory Contents
+
+Tasks and sessions are **not configuration fields**. They are durable local data under the same `AGENT_BRIDGE_HOME`:
+
+```text
+<dataDir>/
+  config.json
+  approvals/                       # apr_<uuid>.json (plaintext, one-shot)
+  changesets/<cs_uuid>/journal.json
+  trash/<transactionId>/...
+  tasks/<taskId>/
+    meta.json                      # status, timing, output, tools, error, ids
+    events.ndjson                  # ordered lifecycle/text/tool events
+    result.json                    # terminal result
+  sessions/<sessionId>.json        # public ags_ id, internal ses_ id, title, mode, status
+```
+
+- Task metadata/results are written atomically; events are append-only NDJSON. Task directories are never pruned automatically.
+- Session records are one JSON file per `ags_<uuid>` and are written atomically.
+- Prompts are not written to either store. Task logs/results can contain model output or prompt fragments and are sensitive.
+- Task statuses are `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`. Session statuses are `active`, `running`, `closed`, and `recovery_failed`.
+- Neither store is encrypted, and neither is a database. Same-user processes can read the files.
+- No `tasks` or `sessions` configuration section exists; storage location follows `AGENT_BRIDGE_HOME`. There is no SQLite.
+- With the Agent disabled, the MCP surface is 27 tools; enabling it adds six session tools for 33.
 
 ## 2. Complete Configuration Example
 
@@ -264,7 +291,7 @@ Notes:
 | `mode` | `"plan" \| "build"` | `"plan"` | Default mode for `agent_run`; a task may override it with `mode`. `plan` is read-only; `build` is local code execution. |
 | `timeoutMs` | integer | `600000` | 10,000–1,800,000 milliseconds. The process tree is terminated after timeout. |
 | `maxOutputBytes` | integer | `1048576` | 1,024–4,194,304 bytes; final text limit. |
-| `maxConcurrent` | integer | `1` | 1–4; the current TaskManager's global limit on running tasks. |
+| `maxConcurrent` | integer | `1` | 1–4; the TaskManager's global limit on running tasks. Additional submissions are queued FIFO, not rejected. |
 
 Key behavior:
 
@@ -275,7 +302,11 @@ Key behavior:
 - The child process inherits the environment needed by the model provider, but removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual variable name specified by `server.authTokenEnv`.
 - Each workspace must also allow the selected mode; otherwise `agent_run` returns `PERMISSION_DENIED` or `APPROVAL_REQUIRED`.
 - `agents` is read when Bridge starts; changes require restarting Bridge. OpenCode's own configuration may hot-reload, but Bridge does not re-read `agents`.
-- There is no Bridge Session persistence; each task is a standalone OpenCode run, and task state is in memory.
+- Enabling the Agent also registers six `agent_session_*` tools; with the Agent disabled, only the default 27 tools are exposed. There is no separate session-enable flag.
+- Tasks are persisted per task under `<dataDir>/tasks`; a restart marks active tasks `interrupted` and never retries them. Prompts are not persisted.
+- Bridge sessions are persisted under `<dataDir>/sessions`. A session has a public `ags_<uuid>` id and an internal native `ses_<uuid>` id; only the public id is returned. A session allows one active task at a time and does not auto-resume after restart.
+- Managed session tasks pass `--session <ses_id>` to OpenCode; one-off `agent_run` tasks still pass `--archived`. Real native-session resume is not verified.
+- Task/session storage is not pruned automatically, and there is no SQLite/database.
 
 ### `approvals`
 
@@ -573,10 +604,11 @@ bun src/index.ts init --force  # Overwrite an existing configuration
 
 ## 9. Version and Current Limitations
 
-- Configuration version is `5`; `1` / `2` / `3` / `4` are only used for in-memory migration.
-- `agents.opencode`, local `approvals`, ChangeSet limits, and workspace status/context are implemented.
-- `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, session, audit, or event tool exists.**
-- There is no `tasks`, `sessions`, `audit`, `events`, or `commandProfiles` configuration section; tasks exist only in memory.
+- Configuration version is `5`; `1` / `2` / `3` / `4` are only used for in-memory migration. v0.4.0 adds no configuration version or fields.
+- `agents.opencode`, local `approvals`, ChangeSet limits, workspace status/context, task persistence, and Bridge sessions are implemented.
+- `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, audit, or event tool exists.**
+- There is no `tasks`, `sessions`, `audit`, `events`, or `commandProfiles` configuration section. Task/session data is stored under `<dataDir>`; there is no SQLite or task database.
+- Task/session storage has no disk retention/pruning configuration; `maxTasks` and the 1-hour retention are in-memory only. Task output/logs/results and session records are plaintext and may be sensitive; prompts are not persisted.
 - `tunnel.enabled`, `tunnel.tunnelId`, `tunnel.runtimeKey`, and `tunnel.command` drive the tunnel child process for `start`; `start` does not download `tunnel-client` automatically.
 - There is no configuration hot reload, config validation command, or config export command; `doctor` reports whether the configuration is valid.
 - There is no local TLS configuration option; the local link is HTTP.
