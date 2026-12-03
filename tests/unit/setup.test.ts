@@ -46,7 +46,7 @@ describe("applySetup", () => {
       },
     });
 
-    expect(next.version).toBe(4);
+    expect(next.version).toBe(5);
     expect(next.tunnel).toMatchObject({
       enabled: true,
       tunnelId: "tunnel-1",
@@ -54,7 +54,10 @@ describe("applySetup", () => {
       command: "C:\\Tools\\tunnel-client.exe",
     });
     expect(next.agents.opencode.enabled).toBe(true);
-    expect(next.workspaces[0]?.permissions.agent.run).toBe("allow");
+    expect(next.workspaces[0]?.permissions.agent).toEqual({
+      plan: "allow",
+      build: "approval",
+    });
   });
 
   it("updates an existing workspace instead of duplicating it", async () => {
@@ -93,14 +96,17 @@ describe("runSetup non-interactive", () => {
       fakeInstaller,
     );
 
-    expect(config.version).toBe(4);
+    expect(config.version).toBe(5);
     expect(config.tunnel).toMatchObject({
       enabled: true,
       tunnelId: "tunnel-local",
       runtimeKey: "runtime-local",
       command: process.execPath,
     });
-    expect(config.workspaces[0]?.permissions.agent.run).toBe("allow");
+    expect(config.workspaces[0]?.permissions.agent).toEqual({
+      plan: "allow",
+      build: "approval",
+    });
     expect(config.agents.opencode.enabled).toBe(true);
   });
 
@@ -162,8 +168,11 @@ describe("runSetup non-interactive", () => {
 
     const { loadConfigFile } = await import("../../src/config/index.js");
     const loaded = loadConfigFile({ env: { AGENT_BRIDGE_HOME: home } });
-    expect(loaded.version).toBe(4);
+    expect(loaded.version).toBe(5);
     expect(loaded.workspaces).toHaveLength(1);
-    expect(loaded.workspaces[0]?.permissions.agent.run).toBe("allow");
+    expect(loaded.workspaces[0]?.permissions.agent).toEqual({
+      plan: "allow",
+      build: "deny",
+    });
   });
 });

@@ -96,7 +96,9 @@ export class HealthService {
     this.version = options.version ?? VERSION;
     this.tunnelEnabled = options.config.tunnel.enabled;
     this.tunnelStatus = options.tunnelStatus;
-    this.capabilities = [...CAPABILITIES];
+    this.capabilities = [...CAPABILITIES].filter(
+      (capability) => capability !== "approval.local" || options.config.approvals.enabled,
+    );
     if (options.config.agents.opencode.enabled) {
       this.capabilities.push("agent.opencode", "agent.tasks");
     }

@@ -61,7 +61,7 @@ setup always downloads/reuses the official `tunnel-client`; the OpenCode path is
 
 When it finishes:
 
-- The configuration is written to `config.json` (v4)
+- The configuration is written to `config.json` (v5)
 - Bridge starts
 - `tunnel-client` starts
 - `Ctrl+C` stops both
@@ -95,7 +95,7 @@ bun src/index.ts setup `
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "tunnel": {
     "provider": "openai",
     "enabled": true,
@@ -120,7 +120,7 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.2.0
+Agent Bridge 0.3.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running (tunnel-client running)
@@ -159,12 +159,12 @@ Agent Bridge  http://127.0.0.1:8765/mcp
 
 When using the Tunnel, the following content passes through OpenAI:
 
-- File contents, search results, Git diffs
-- Written content
+- File contents, batch reads, workspace context (AGENTS.md/README/explicit files), search results, Git diffs/show/log/ref lists
+- Written content, ChangeSet plans/conflicts/results, and approval ids/parameter hashes passed as tool arguments/errors
 - Agent prompts and model output
 - Tool parameters/errors
 
-When the Agent is enabled, prompts and the content OpenCode reads/sends are also sent to the configured model provider.
+When the Agent is enabled, prompts and the content OpenCode reads/sends are also sent to the configured model provider. Local approval records, ChangeSet journals/backups, and trash stay on the local disk unless their content is explicitly included in a tool argument/response.
 
 ## 5. Limits
 
@@ -184,6 +184,9 @@ Bridge side:
 | --- | --- |
 | `/mcp` request body | `max(4 MiB, 2 × security.maxFileBytes)`; 4 MiB by default |
 | `file_read` output | 256 KiB by default |
+| `file_read_batch` | At most 50 files; total content bounded by `security.maxOutputBytes` |
+| `workspace_context` | 64 KiB default (`security.maxContextBytes`), also clamped by `maxOutputBytes` |
+| `file_apply_changes` | `maxBatchChanges` 50 / `maxBatchBytes` 4 MiB by default |
 | Agent prompt | Maximum 16,384 characters |
 | Agent timeout | 600 seconds by default |
 | Agent output | 1 MiB by default |

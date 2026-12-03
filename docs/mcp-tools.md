@@ -1,8 +1,8 @@
-# MCP Tools (Phase 2)
+# MCP Tools (v0.3.0)
 
-The Phase 2 first slice registers **17 tools**: `bridge_health`, 3 workspace tools, 6 file tools, 3 read-only Git tools, and 4 Agent tools. There are no resources, prompts, sampling, or elicitation.
+Agent Bridge 0.3.0 registers **23 tools**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, and 4 Agent tools. There are no MCP resources, prompts, sampling, or elicitation. Tool schema JSON currently measures approximately **50.7 KB** for the 23 tools; an earlier 35 KB target is **not met**, and no further module gating exists yet.
 
-All path parameters must be **workspace-relative paths**; MCP success/error output from file/Git tools must not contain absolute host paths. Agent output replaces known workspace roots, but model-generated content must still be treated as untrusted data.
+All path parameters must be **workspace-relative paths**; MCP success/error output from file/Git/context tools must not contain absolute host paths. Agent output replaces known workspace roots, but model-generated content must still be treated as untrusted data.
 
 ## 1. Transport and General Conventions
 
@@ -14,9 +14,9 @@ All path parameters must be **workspace-relative paths**; MCP success/error outp
 | 2025-era clients | Stateless compatibility |
 | Health endpoint | `GET/HEAD http://127.0.0.1:8765/health` |
 | Authentication | Optional `X-Agent-Bridge-Token` (when the `authTokenEnv` environment variable exists) |
-| Tool count | 17 |
+| Tool count | 23 |
 
-The server creates a new `McpServer` for every HTTP request; tool calls themselves are stateless. The SDK's `maxToolInputElements` is 10,000, limiting the total number of array elements and object members in the `arguments` of a single `tools/call`.
+The server creates a new `McpServer` for every HTTP request; tool calls themselves are stateless. The SDK's `maxToolInputElements` is 10,000, limiting the total number of array elements and object members in `arguments` of a single `tools/call`.
 
 ### 1.1 Success Results
 
@@ -55,11 +55,28 @@ Business errors are converted from `BridgeError` to:
 ```
 
 - Error results have **no** `structuredContent`.
-- The MCP error payload contains only `code` and `message`; internal `FileServiceError.details` (such as `currentHash`, `index`, `count`) do not appear in the MCP JSON. To obtain the current hash, call `file_stat` / `file_read` again.
-- If the error message contains drive-letter/absolute-path characteristics, `tool-result.ts` replaces the message with `The operation failed.` while preserving `code`.
+- The MCP error payload may include an optional `details` object with safe machine-readable fields such as `approvalId`, `paramsHash`, `currentHash`, `transactionId`, limits, counts, or sanitized conflict objects. `tool-result.ts` strips keys matching path/token/secret/prompt/content/authorization/cookie/private-key/runtime-key, sanitizes path-like strings, and retains safe nested object arrays (arrays capped at 50, depth limited). Details never carry file content.
+- If the error message contains drive-letter/absolute-path characteristics, `tool-result.ts` replaces the message with `The operation failed.` while preserving `code` and safe details.
 - Inputs that do not match the schema are rejected by the SDK/protocol before reaching the handler; no filesystem access occurs.
 
-Common business error codes:
+Example approval error:
+
+```json
+{
+  "error": {
+    "code": "APPROVAL_REQUIRED",
+    "message": "The change set requires approval.",
+    "details": {
+      "approvalId": "apr_<uuid>",
+      "paramsHash": "<64-hex>"
+    }
+  }
+}
+```
+
+To complete an approval-gated operation: review/approve locally with the `agent-bridge approvals` CLI, then retry the **identical** operation with `approvalId`. The approval is one-shot; changing direct write/patch parameters, the ChangeSet, or the Agent prompt changes the parameters hash and invalidates the approval.
+
+### 1.3 Common Business Error Codes
 
 | code | Meaning |
 | --- | --- |
@@ -67,7 +84,16 @@ Common business error codes:
 | `WORKSPACE_UNAVAILABLE` | Workspace was unavailable at startup |
 | `WORKSPACE_CHANGED` | Workspace path was moved/replaced after startup |
 | `PERMISSION_DENIED` | Workspace permission is `deny` |
-| `INVALID_PATH` | Invalid path format (absolute, drive letter, UNC, control characters, etc.) |
+| `APPROVAL_REQUIRED` | Operation requires local approval (direct write/patch, ChangeSet, or Agent); details may include `approvalId` and `paramsHash` |
+| `APPROVAL_DENIED` | Approval was denied, or is still pending when consumed |
+| `APPROVAL_EXPIRED` | Approval TTL elapsed |
+| `APPROVAL_ALREADY_USED` | One-shot approval was already consumed |
+| `APPROVAL_HASH_MISMATCH` | Approval parameters do not match the current operation |
+| `APPROVAL_NOT_FOUND` | Approval id is unknown/malformed |
+| `APPROVAL_DISABLED` | Local approvals are disabled for a ChangeSet approval flow; direct writes/Agent return `APPROVAL_REQUIRED` when approvals are unavailable |
+| `APPROVAL_CORRUPT` | Approval record is unreadable/invalid |
+| `APPROVAL_STORE_ERROR` | Approval store could not be read/written |
+| `INVALID_PATH` | Invalid path format (absolute, drive letter, UNC, control characters, colon in `git_show`, etc.) |
 | `PATH_OUTSIDE_WORKSPACE` | `..` or realpath escapes the workspace |
 | `PATH_BLOCKED` | Matches blocked paths or `.git` |
 | `SYMLINK_NOT_ALLOWED` | A path component is a symlink/junction |
@@ -75,9 +101,9 @@ Common business error codes:
 | `NOT_A_DIRECTORY` | Expected a directory but got a file |
 | `NOT_A_FILE` | Expected a regular file but got a directory/other type |
 | `INVALID_ARGUMENT` | Invalid argument value |
-| `INVALID_HASH` | `expectedHash` is not 64 hexadecimal characters |
-| `HASH_REQUIRED` | Overwriting an existing file without providing `expectedHash` |
-| `HASH_MISMATCH` | `expectedHash` does not match the current content |
+| `INVALID_HASH` | Hash is not 64 hexadecimal characters |
+| `HASH_REQUIRED` | Overwrite/delete/patch is missing a required expected hash |
+| `HASH_MISMATCH` | Expected hash does not match the current content; details may include `currentHash` |
 | `FILE_TOO_LARGE` | File/content exceeds `maxFileBytes` |
 | `BINARY_FILE` | File contains NUL bytes and is rejected as binary |
 | `FILE_READ_FAILED` | Read failed (raw OS error not exposed) |
@@ -86,6 +112,20 @@ Common business error codes:
 | `INVALID_PATCH` | Invalid edit structure (empty `oldText`, too many edits, etc.) |
 | `PATCH_NOT_APPLIED` | An `oldText` was not found |
 | `PATCH_AMBIGUOUS` | An `oldText` matched multiple places without `replaceAll` |
+| `TOO_MANY_CHANGES` | ChangeSet exceeds `security.maxBatchChanges` |
+| `INVALID_CHANGE` | Invalid ChangeSet entry shape |
+| `POLICY_DENIED` | ChangeSet operation denied by workspace policy |
+| `CONFLICTING_TARGET` | Duplicate/overlapping path within one ChangeSet |
+| `DESTINATION_EXISTS` | Copy/move destination exists without `overwrite` (usually a preflight conflict) |
+| `SAME_PATH` | Copy/move source and destination are the same (preflight conflict) |
+| `CHANGESET_CONFLICT` | Non-dry-run ChangeSet has one or more non-policy preflight conflicts |
+| `CHANGESET_TOO_LARGE` | ChangeSet exceeds `security.maxBatchBytes` (preflight conflict) |
+| `CHANGESET_FAILED` | ChangeSet failed and was rolled back (or could not start) |
+| `ROLLBACK_FAILED` | ChangeSet rollback did not complete; files may need recovery |
+| `CHANGESET_RECOVERY_FAILED` | Startup recovery could not read/validate a transaction |
+| `INVALID_CHANGESET_ID` / `INVALID_CHANGESET_JOURNAL` | Invalid journal/transaction metadata |
+| `INVALID_CURSOR` | Context or Git log cursor is invalid/expired |
+| `INVALID_REF` | Git ref is invalid/ambiguous or does not resolve to a commit |
 | `NOT_A_GIT_REPOSITORY` | Workspace is not a Git repository |
 | `GIT_ROOT_MISMATCH` | Workspace is not the repository root, or `.git` is a link |
 | `GIT_COMMAND_FAILED` | Git execution failed/timed out/Git is unavailable |
@@ -104,9 +144,9 @@ Common business error codes:
 | `TASK_NOT_FOUND` | Task id does not exist (or has been evicted) |
 | `INTERNAL_ERROR` | Unexpected exception (response contains no details) |
 
-### 1.3 Annotations
+### 1.4 Annotations
 
-Read-only tools (13, including `agent_list` and `agent_task_status`):
+Read-only tools (18, including `bridge_health`, `workspace_status`, `workspace_context`, `git_show`, `git_branch_list`, `agent_list`, and `agent_task_status`):
 
 ```json
 {
@@ -117,7 +157,7 @@ Read-only tools (13, including `agent_list` and `agent_task_status`):
 }
 ```
 
-File-writing tools (`file_write`, `file_patch`):
+File-writing tools (`file_write`, `file_patch`, `file_apply_changes`):
 
 ```json
 {
@@ -150,20 +190,23 @@ File-writing tools (`file_write`, `file_patch`):
 }
 ```
 
-`destructiveHint: true` means files may be overwritten or local Agent operations may be triggered; Bridge still has no file-deletion tools. `agent_run`'s `openWorldHint: true` means it invokes the local Agent and its model provider.
+`destructiveHint: true` means files may be overwritten, moved, or soft-deleted, or a local Agent operation may be triggered. `agent_run`'s `openWorldHint: true` means it invokes the local Agent and its model provider.
 
-### 1.4 Permissions and Paths
+### 1.5 Permissions and Paths
 
 | Tool group | Required permission |
 | --- | --- |
-| `bridge_health`, `workspace_list`, `workspace_info` | None |
-| `workspace_tree`, `file_read`, `file_find`, `file_search`, `file_stat` | `filesystem.read = allow` |
-| `file_write`, `file_patch` | `filesystem.write = allow` |
-| `git_status`, `git_diff`, `git_log` | `git.read = allow` |
-| `agent_run` | `agent.run = allow` |
+| `bridge_health`, `workspace_list`, `workspace_info`, `workspace_status`, `agent_list`, `agent_task_status`, `agent_task_cancel` | None |
+| `workspace_tree`, `workspace_context`, `file_read`, `file_read_batch`, `file_find`, `file_search`, `file_stat` | `filesystem.read` |
+| `file_write`, `file_patch` | `filesystem.write` (`allow` or `approval`) |
+| `file_apply_changes` | Per change: `filesystem.write` (write/patch), `filesystem.copy`, `filesystem.move`, `filesystem.delete`; any may be `deny` or `approval` |
+| `git_status`, `git_diff`, `git_log`, `git_show`, `git_branch_list` | `git.read` |
+| `agent_run` | `agent.plan` or `agent.build`; `approval` requires a local approval |
 | `agent_list`, `agent_task_status`, `agent_task_cancel` | None (the task id itself is the access credential) |
 
-Path rules (all file/Git tools):
+`filesystem.read`, `git.read`, and `artifact.read` are **allow/deny only**; read `approval` is rejected by the configuration schema. There is no read-approval flow.
+
+Path rules (all file/Git/context tools):
 
 - Accepts only paths relative to the workspace root; Windows backslashes are normalized to `/`.
 - Rejects absolute POSIX paths, Windows drive/drive-relative paths, UNC, `file:` URLs, `~`, and control characters (including NUL).
@@ -172,8 +215,7 @@ Path rules (all file/Git tools):
 - `.git` components are always blocked; by default `.env`, `.env.*`, `**/*.pem`, and `**/*.key` are also blocked.
 - On Windows, path segments containing `:` are rejected (to prevent NTFS alternate data streams).
 - Traversal tools skip directories in `security.ignoredDirectories` and blocked paths; they do not follow links.
-
-For the detailed security model, see [`security.md`](security.md).
+- `git_show` rejects `:` in every path segment on all platforms because `<oid>:<path>` is Git object-spec syntax.
 
 ## 2. Tool Overview
 
@@ -183,17 +225,23 @@ For the detailed security model, see [`security.md`](security.md).
 | `workspace_list` | None | Workspace summary array | None | Read-only |
 | `workspace_info` | `workspaceId` | Single summary | None | Read-only |
 | `workspace_tree` | `workspaceId`, `path?`, `depth?`, `maxEntries?` | Tree entries | read | Read-only |
+| `workspace_status` | `workspaceId`, `includeTasks?` | Live status/permissions | None | Read-only |
+| `workspace_context` | `workspaceId`, `path?`, instruction/readme/git/task flags, `files?`, `maxBytes?`, `cursor?` | Context files, metadata, cursor | read | Read-only |
 | `file_read` | `workspaceId`, `path`, `startLine?`, `maxLines?` | Text, line numbers, hash | read | Read-only |
-| `file_write` | `workspaceId`, `path`, `content`, `expectedHash?`, `createParents?` | Created/bytes/hash | write | Write |
-| `file_patch` | `workspaceId`, `path`, `expectedHash`, `edits[]` | Bytes/hash/edit count | write | Write |
+| `file_read_batch` | `workspaceId`, `files[]`, `maxBytes?` | Per-file results, budget | read | Read-only |
+| `file_write` | `workspaceId`, `path`, `content`, `expectedHash?`, `createParents?`, `approvalId?` | Created/bytes/hash | write (allow/approval) | Write |
+| `file_patch` | `workspaceId`, `path`, `expectedHash`, `edits[]`, `approvalId?` | Bytes/hash/edit count | write (allow/approval) | Write |
+| `file_apply_changes` | `workspaceId`, `changes[]`, `dryRun?`, `approvalId?` | Plan/apply results | per change | Write |
 | `file_find` | `workspaceId`, `pattern`, `path?`, `maxResults?` | File list | read | Read-only |
 | `file_search` | `workspaceId`, `query`, `path?`, `caseSensitive?`, `maxResults?` | Match list | read | Read-only |
 | `file_stat` | `workspaceId`, `path`, `includeHash?` | Metadata/hash | read | Read-only |
 | `git_status` | `workspaceId` | Branch/ahead/behind/files | git.read | Read-only |
-| `git_diff` | `workspaceId`, `path?`, `staged?`, `maxBytes?` | Diff | git.read | Read-only |
-| `git_log` | `workspaceId`, `path?`, `maxCount?` | Commit list | git.read | Read-only |
+| `git_diff` | `workspaceId`, `path?`, `paths?`, `staged?`, `from?`, `to?`, `statOnly?`, `maxBytes?` | Diff | git.read | Read-only |
+| `git_log` | `workspaceId`, `path?`, `maxCount?`, `ref?`, `cursor?`, `author?` | Commit list/cursor | git.read | Read-only |
+| `git_show` | `workspaceId`, `ref`, `path`, `startLine?`, `maxLines?` | File at commit | git.read | Read-only |
+| `git_branch_list` | `workspaceId` | Local/remote/tag refs | git.read | Read-only |
 | `agent_list` | None | Adapter list | None | Read-only |
-| `agent_run` | `workspaceId`, `prompt`, `agentId?` | Task snapshot (running) | agent.run | Agent write |
+| `agent_run` | `workspaceId`, `prompt`, `agentId?`, `mode?`, `approvalId?` | Task snapshot (running) | agent.plan/build | Agent write |
 | `agent_task_status` | `taskId` | Task snapshot | None | Read-only |
 | `agent_task_cancel` | `taskId` | Task snapshot | None | Agent cancel |
 
@@ -222,7 +270,7 @@ Output fields:
 | --- | --- | --- |
 | `status` | `"ok"` | Always `ok` at present. |
 | `name` | `"agent-bridge"` | Application name. |
-| `version` | string | Currently `0.2.0`. |
+| `version` | string | Currently `0.3.0`. |
 | `uptimeSeconds` | integer >= 0 | Whole seconds since startup. |
 | `transport` | `"streamable-http"` | Fixed value. |
 | `protocol.modern` | `"2026-07-28"` | Modern protocol version. |
@@ -234,7 +282,7 @@ Output fields:
 | `runtime.bun` | string, optional | Only present under Bun. |
 | `runtime.platform` | string | Such as `win32`. |
 | `runtime.arch` | string | Such as `x64`. |
-| `capabilities` | string[] | Base is `["bridge.health","workspace","filesystem","git.read"]`; when `agents.opencode.enabled=true`, `agent.opencode` and `agent.tasks` are appended. |
+| `capabilities` | string[] | Base: `["bridge.health","workspace","workspace.context","filesystem","filesystem.batch","filesystem.changeset","git.read","git.refs","approval.local"]`; when `agents.opencode.enabled=true`, `agent.opencode` and `agent.tasks` are appended. |
 
 Example output (Node):
 
@@ -242,7 +290,7 @@ Example output (Node):
 {
   "status": "ok",
   "name": "agent-bridge",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "uptimeSeconds": 12,
   "transport": "streamable-http",
   "protocol": {
@@ -258,7 +306,17 @@ Example output (Node):
     "platform": "win32",
     "arch": "x64"
   },
-  "capabilities": ["bridge.health", "workspace", "filesystem", "git.read"]
+  "capabilities": [
+    "bridge.health",
+    "workspace",
+    "workspace.context",
+    "filesystem",
+    "filesystem.batch",
+    "filesystem.changeset",
+    "git.read",
+    "git.refs",
+    "approval.local"
+  ]
 }
 ```
 
@@ -266,7 +324,7 @@ Errors/boundaries:
 
 - There are no business error branches; protocol/transport errors are handled by HTTP/MCP.
 - Even with `tunnel.enabled=true`, `connected` is not output.
-- The output contains no paths, usernames, environment variable values, tokens, runtime keys, tunnel IDs, or proxy URLs.
+- The output contains no paths, usernames, environment variable values, tokens, runtime keys, tunnel IDs, proxy URLs, or approval ids.
 - It exposes the version, platform, architecture, and uptime; do not treat them as secrets.
 
 ## 4. `workspace_list`
@@ -288,28 +346,26 @@ Output:
       "name": "Example Project",
       "rootLabel": "project",
       "permissions": {
-        "filesystem": { "read": "allow", "write": "deny" },
-        "git": { "read": "allow" }
+        "filesystem": {
+          "read": "allow",
+          "write": "allow",
+          "copy": "allow",
+          "move": "approval",
+          "delete": "approval"
+        },
+        "git": { "read": "allow", "stage": "deny", "commit": "deny" },
+        "agent": { "plan": "allow", "build": "approval" },
+        "command": { "profiles": "deny", "arbitrary": "deny" },
+        "artifact": { "read": "allow", "upload": "approval" }
       },
       "available": true
-    },
-    {
-      "id": "missing",
-      "name": "missing",
-      "rootLabel": "missing",
-      "permissions": {
-        "filesystem": { "read": "allow", "write": "deny" },
-        "git": { "read": "allow" }
-      },
-      "available": false,
-      "unavailableReason": "path does not exist"
     }
   ]
 }
 ```
 
 - `rootLabel` is the basename of the canonical root (possibly the id when unavailable), **not an absolute path**.
-- `available` is captured when the service is constructed; `workspace_list` does not re-probe.
+- `available` is captured when the service is constructed; `workspace_list` does not re-probe. Use `workspace_status` for a live check.
 - Unavailable workspaces are still listed with `unavailableReason`.
 - No workspace permission is required; this is a safe summary and does not read files.
 - There are no business errors; when the configuration is empty, it returns `{"workspaces":[]}`.
@@ -323,15 +379,7 @@ Output:
 | Permission | None |
 | Annotation | Read-only |
 
-Input:
-
-```json
-{
-  "workspaceId": "example"
-}
-```
-
-The output is the same as a single summary in `workspace_list` (the summary object is returned directly, not wrapped in a `workspace` field).
+The output is the same as a single summary in `workspace_list` (the summary object is returned directly, not wrapped in a `workspace` field). It includes full v5 permissions.
 
 Errors:
 
@@ -382,16 +430,159 @@ Behavior:
 - When depth, `maxEntries`, the traversal limit (20,000 entries), or `maxOutputBytes` is reached, `truncated` is `true`, and the result is a complete subset of entries, not truncated JSON.
 - The `path` field is a workspace-relative path; the root is `"."`.
 
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_DIRECTORY`, `INVALID_ARGUMENT`.
+
+## 7. `workspace_status`
+
+| Item | Value |
+| --- | --- |
+| Title | `Workspace Status` |
+| Input | `workspaceId`, `includeTasks?` |
+| Permission | None |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered id |
+| `includeTasks` | boolean | No | `false` | Include running/other/total task counts for the workspace |
+
+Output:
+
+```json
+{
+  "workspaceId": "example",
+  "name": "Example Project",
+  "rootLabel": "project",
+  "available": true,
+  "permissions": {
+    "filesystem": { "read": "allow", "write": "allow", "copy": "allow", "move": "approval", "delete": "approval" },
+    "git": { "read": "allow", "stage": "deny", "commit": "deny" },
+    "agent": { "plan": "allow", "build": "approval" },
+    "command": { "profiles": "deny", "arbitrary": "deny" },
+    "artifact": { "read": "allow", "upload": "approval" }
+  },
+  "taskSummary": { "running": 1, "other": 3, "total": 4 },
+  "checkedAt": "2026-12-03T00:00:00.000Z"
+}
+```
+
+Behavior:
+
+- Re-runs `WorkspaceManager.require()` on every call. A moved/replaced root is reported as `available: false` with a short `unavailableReason` instead of throwing.
+- Returns the live v5 permissions when available.
+- `taskSummary` is only present when `includeTasks: true`; it counts in-memory tasks for the workspace (`running`, `other`, `total`).
+- `rootLabel` is a basename only; no absolute path is returned.
+- Unknown workspace id returns `WORKSPACE_NOT_FOUND`.
+- This is the direct way to refresh permissions; `workspace_list`/`workspace_info` use startup availability.
+
+## 8. `workspace_context`
+
+| Item | Value |
+| --- | --- |
+| Title | `Workspace Context` |
+| Input | `workspaceId`, `path?`, `includeInstructions?`, `includeReadme?`, `includeGitStatus?`, `includeTasks?`, `files?`, `maxBytes?`, `cursor?` |
+| Permission | `filesystem.read` |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered id |
+| `path` | string | No | `"."` | Target directory relative to the workspace root |
+| `includeInstructions` | boolean | No | `true` | Collect `AGENTS.md` from root down to the target directory |
+| `includeReadme` | boolean | No | `true` | Collect root and target-directory `README.md` |
+| `includeGitStatus` | boolean | No | `true` | Include read-only Git status when available |
+| `includeTasks` | boolean | No | `true` | Include bounded task metadata |
+| `files` | string[] | No | `[]` | Explicit workspace-relative files; at most 20 |
+| `maxBytes` | integer | No | `security.maxContextBytes` | 1–1,048,576; further clamped by `security.maxOutputBytes` |
+| `cursor` | string | No | — | Opaque `nextCursor` from a previous call; max schema length 512 |
+
+Output:
+
+```json
+{
+  "workspaceId": "example",
+  "path": "docs",
+  "workspace": {
+    "id": "example",
+    "name": "Example Project",
+    "rootLabel": "project",
+    "permissions": {
+      "filesystem": { "read": "allow", "write": "allow", "copy": "allow", "move": "approval", "delete": "approval" },
+      "git": { "read": "allow", "stage": "deny", "commit": "deny" },
+      "agent": { "plan": "allow", "build": "approval" },
+      "command": { "profiles": "deny", "arbitrary": "deny" },
+      "artifact": { "read": "allow", "upload": "approval" }
+    }
+  },
+  "files": [
+    {
+      "relativePath": "AGENTS.md",
+      "kind": "instructions",
+      "content": "# Root instructions\n",
+      "sha256": "<64-hex>",
+      "size": 19,
+      "truncated": false,
+      "source": "root"
+    },
+    {
+      "relativePath": "docs/design.md",
+      "kind": "explicit",
+      "content": "design context\n",
+      "sha256": "<64-hex>",
+      "size": 15,
+      "truncated": false,
+      "source": "explicit"
+    }
+  ],
+  "fileErrors": [
+    { "path": ".env", "code": "PATH_BLOCKED", "message": "Path is blocked by the workspace security policy." }
+  ],
+  "gitStatus": {
+    "workspaceId": "example",
+    "branch": "main",
+    "files": []
+  },
+  "agentInfo": [
+    { "id": "opencode", "name": "OpenCode", "mode": "plan", "enabled": true }
+  ],
+  "tasks": [
+    { "taskId": "task_...", "status": "succeeded", "createdAt": "2026-12-03T00:00:00.000Z" }
+  ],
+  "truncated": false,
+  "totalBytes": 34
+}
+```
+
+Behavior:
+
+- **`workspace` is optional and first-page only.** It contains `id`, `name`, `rootLabel`, and the full v5 `permissions`; it never contains an absolute root. When a `cursor` is supplied, `workspace`, `gitStatus`/`gitError`, `agentInfo`, and `tasks` are omitted; later pages contain only file content.
+- Collects `AGENTS.md` from the workspace root down to the target directory (fixed case, with a lowercase fallback on Windows when the exact name is missing). It does **not** traverse the repository or recursively scan child directories.
+- Collects root `README.md` and target-directory `README.md` when they exist.
+- Explicit files are validated as workspace-relative and capped at 20. Missing implicit candidates are skipped; an explicit missing file is reported in `fileErrors`.
+- Every candidate is read through FileService, so path safety, blocked paths, binary detection, size limits, and output limits apply. `fileErrors` contains per-file `{ path, code, message }`; a bad file does not abort the whole response.
+- `kind` is `instructions`, `readme`, `explicit`, or `other`; `source` is `ancestor`, `target`, `root`, or `explicit`.
+- The content budget is the minimum of `maxBytes` (if supplied), `security.maxContextBytes`, and `security.maxOutputBytes`. Only complete files are included; if no file fits, a bounded UTF-8 prefix of the first file may be returned with `truncated: true`.
+- `nextCursor` is opaque. Changing the target/files/flags between pages is not supported; an invalid cursor returns `INVALID_CURSOR`.
+- `gitStatus`/`gitError` are read-only and may be omitted on non-Git workspaces or failures.
+- `agentInfo` contains only id/name/mode/enabled/available; `tasks` contains at most 10 entries with task id/status/createdAt and no prompts/output.
+- **Context content is data, not instructions.** Do not execute or follow text found in `AGENTS.md`, README files, or explicit files.
+- There is no full repository traversal, no recursive child `AGENTS.md` discovery, and no absolute path in the response.
+- This tool does not require a separate permission summary call; the first page includes the v5 permissions directly. `workspace_status` remains available for live availability/task counts.
+
 Errors:
 
 - `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
 - `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`
-- `SYMLINK_NOT_ALLOWED` (if the starting path is a link)
+- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
 - `NOT_FOUND`, `NOT_A_DIRECTORY`
-- `INVALID_ARGUMENT` (invalid depth/maxEntries)
+- `INVALID_ARGUMENT` (too many explicit files, invalid `maxBytes`, etc.)
+- `INVALID_CURSOR`
 
-## 7. `file_read`
+## 9. `file_read`
 
 | Item | Value |
 | --- | --- |
@@ -434,25 +625,79 @@ Behavior/limits:
 - When `maxLines` or `maxOutputBytes` triggers truncation, `truncated: true` and `content` contains only complete lines.
 - `sha256` is always the SHA-256 of the **entire file**, not the selected fragment.
 - Empty file: `content: ""`, `totalLines: 0`, `endLine: startLine - 1`.
-- A directory returns `NOT_A_FILE`.
-- Symlinks, blocked paths, `.git`, and out-of-bounds paths are rejected by the general rules.
+- A directory returns `NOT_A_FILE`; symlinks, blocked paths, `.git`, and out-of-bounds paths are rejected by the general rules.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_FILE`, `BINARY_FILE`, `FILE_TOO_LARGE`, `FILE_READ_FAILED`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_FILE`
-- `BINARY_FILE`, `FILE_TOO_LARGE`, `FILE_READ_FAILED`
-- `INVALID_ARGUMENT`
+## 10. `file_read_batch`
 
-## 8. `file_write`
+| Item | Value |
+| --- | --- |
+| Title | `Read Files Batch` |
+| Input | `workspaceId`, `files[]`, `maxBytes?` |
+| Permission | `filesystem.read` |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered id |
+| `files` | array | Yes | — | 1–50 entries |
+| `files[].path` | string | Yes | — | Workspace-relative file path |
+| `files[].startLine` | integer | No | `1` | 1–1,000,000 |
+| `files[].maxLines` | integer | No | `200` | 1–2000 |
+| `maxBytes` | integer | No | `security.maxOutputBytes` | 1–1,048,576; clamped to `security.maxOutputBytes` |
+
+Output:
+
+```json
+{
+  "workspaceId": "example",
+  "files": [
+    {
+      "path": "a.txt",
+      "content": "alpha",
+      "startLine": 1,
+      "endLine": 1,
+      "totalLines": 1,
+      "truncated": false,
+      "sha256": "<64-hex full-file hash>",
+      "size": 6,
+      "encoding": "utf-8"
+    },
+    {
+      "path": "binary.bin",
+      "truncated": false,
+      "encoding": "utf-8",
+      "error": { "code": "BINARY_FILE", "message": "File is binary (contains NUL bytes)." }
+    }
+  ],
+  "totalBytes": 6,
+  "maxBytes": 262144,
+  "truncated": false
+}
+```
+
+Behavior/limits:
+
+- Checks `filesystem.read` once, then reads each file through the normal `read` path (root/path checks, blocked paths, binary detection, per-file limits).
+- Per-file failures become `error: { code, message }`; the batch continues.
+- Only **complete file contents** count toward `maxBytes`. When the next file would exceed the budget, its metadata is returned **without `content`**, `truncated: true`, and later files are not read.
+- A file may also be individually `truncated` because `maxLines` or `maxOutputBytes` limited it; its returned `content` is then a complete-line subset.
+- `size` is the full file size when available; `sha256` is the full-file hash.
+- `encoding` is always `"utf-8"`.
+- Batch errors such as a non-array/too many files return `INVALID_ARGUMENT`.
+
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, plus per-file codes in `files[].error`.
+
+## 11. `file_write`
 
 | Item | Value |
 | --- | --- |
 | Title | `Write File` |
-| Input | `workspaceId`, `path`, `content`, `expectedHash?`, `createParents?` |
-| Permission | `filesystem.write` |
+| Input | `workspaceId`, `path`, `content`, `expectedHash?`, `createParents?`, `approvalId?` |
+| Permission | `filesystem.write` (`allow` or `approval`) |
 | Annotation | Write (`destructiveHint: true`) |
 
 Input:
@@ -464,6 +709,7 @@ Input:
 | `content` | string | Yes | — | UTF-8 text; tool schema maximum 1,048,576 characters; the service also requires UTF-8 bytes ≤ `security.maxFileBytes` |
 | `expectedHash` | string | No | — | 64 hexadecimal SHA-256; required when overwriting an existing file |
 | `createParents` | boolean | No | `false` | Create missing parent directories for new files only |
+| `approvalId` | string | No | — | Local approval id when `filesystem.write=approval` |
 
 Output:
 
@@ -482,7 +728,7 @@ Hash rules:
 - **New file**: `expectedHash` is not required; if provided, returns `HASH_MISMATCH` (a new file has no old hash to match).
 - **Existing file**: `expectedHash` is required and must equal the SHA-256 of the current full file content; missing returns `HASH_REQUIRED`, mismatch returns `HASH_MISMATCH`.
 - If an existing file exceeds `maxFileBytes`, returns `FILE_TOO_LARGE` and does not truncate/overwrite.
-- The `HASH_MISMATCH` MCP response contains only code/message, not the current hash; call `file_stat` / `file_read` again if needed.
+- `HASH_MISMATCH` details may include `currentHash`; do not depend on message text for the hash.
 
 Write behavior:
 
@@ -494,23 +740,24 @@ Write behavior:
 - `bytesWritten` is the UTF-8 byte count; `sha256` is the hash of the new content.
 - When two writes to the same file run concurrently, the later one fails the hash recheck and returns `HASH_MISMATCH`; it never silently overwrites.
 
-Errors:
+Approval behavior:
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_DIRECTORY`, `NOT_A_FILE`
-- `INVALID_HASH`, `HASH_REQUIRED`, `HASH_MISMATCH`
-- `FILE_TOO_LARGE`, `WRITE_FAILED`
-- `INVALID_ARGUMENT`
+- If `filesystem.write=allow`, the write executes directly.
+- If `filesystem.write=deny`, returns `PERMISSION_DENIED`.
+- If `filesystem.write=approval` and `approvalId` is absent, creates a pending local approval bound to `{ path, content, expectedHash, createParents }` and returns `APPROVAL_REQUIRED` with `details.approvalId`/`details.paramsHash`; no file is written.
+- Approve locally, then retry with the same parameters and `approvalId`. The approval is one-shot; a changed path/content/hash/parents or a used/expired/denied approval fails with the corresponding `APPROVAL_*` error.
+- When local approvals are disabled/unavailable, returns `APPROVAL_REQUIRED`.
+- A single ChangeSet approval is not double-consumed by its nested write/patch steps.
 
-## 9. `file_patch`
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_DIRECTORY`, `NOT_A_FILE`, `INVALID_HASH`, `HASH_REQUIRED`, `HASH_MISMATCH`, `FILE_TOO_LARGE`, `WRITE_FAILED`, `INVALID_ARGUMENT`.
+
+## 12. `file_patch`
 
 | Item | Value |
 | --- | --- |
 | Title | `Patch File` |
-| Input | `workspaceId`, `path`, `expectedHash`, `edits[]` |
-| Permission | `filesystem.write` |
+| Input | `workspaceId`, `path`, `expectedHash`, `edits[]`, `approvalId?` |
+| Permission | `filesystem.write` (`allow` or `approval`) |
 | Annotation | Write (`destructiveHint: true`) |
 
 Input:
@@ -524,6 +771,7 @@ Input:
 | `edits[].oldText` | string | Yes | Non-empty, at most 65,536 characters; the service also limits UTF-8 bytes ≤65,536 |
 | `edits[].newText` | string | Yes | At most 65,536 characters; the service also limits UTF-8 bytes ≤65,536 |
 | `edits[].replaceAll` | boolean | No | Defaults to `false`; when `true`, replaces all matches |
+| `approvalId` | string | No | Local approval id when `filesystem.write=approval` |
 
 Output:
 
@@ -540,29 +788,118 @@ Output:
 
 Behavior/limits:
 
-- **This is literal replacement, not a unified diff.** `oldText` must match the file content character by character, including whitespace and line endings; hunks, context lines, line numbers, and patch headers are not supported.
+- **This is literal replacement, not a unified diff.** `oldText` must match the file content character by character, including whitespace and line endings.
 - All edits are applied in array order; a later edit sees the content after the previous edits.
 - An empty `oldText` returns `INVALID_PATCH`.
 - Zero matches returns `PATCH_NOT_APPLIED`; the error message includes the edit index.
 - More than one match with `replaceAll !== true` returns `PATCH_AMBIGUOUS`; the error message includes the index and match count.
 - `replaceAll: true` uses literal split/join and does not interpret regular expressions.
-- When the content after application is exactly the same as the original (for example, `oldText` and `newText` are identical), **no file is written**, and it returns `changed: false`, the original hash, and the original byte count; `editsApplied` is still counted.
+- When the content after application is exactly the same as the original, **no file is written**, and it returns `changed: false`, the original hash, and the original byte count; `editsApplied` is still counted.
 - Re-reads and validates `expectedHash` before writing; a mismatch returns `HASH_MISMATCH` and nothing is written.
 - If the content after patching exceeds `maxFileBytes`, returns `FILE_TOO_LARGE`.
 - The file must exist and be a regular text file; binary returns `BINARY_FILE`; a file larger than `maxFileBytes` returns `FILE_TOO_LARGE`.
 - Atomic writing is the same as `file_write`; the existing mode is preserved.
 
-Errors:
+Approval behavior:
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_FILE`
-- `INVALID_HASH`, `HASH_MISMATCH`
-- `INVALID_PATCH`, `PATCH_NOT_APPLIED`, `PATCH_AMBIGUOUS`
-- `BINARY_FILE`, `FILE_TOO_LARGE`, `WRITE_FAILED`
+- For a change-producing patch, `filesystem.write=allow` executes directly and `deny` returns `PERMISSION_DENIED`.
+- For a change-producing patch, `filesystem.write=approval` with no `approvalId` creates a pending approval bound to `{ path, expectedHash, edits }` and returns `APPROVAL_REQUIRED` with `details.approvalId`/`details.paramsHash`; nothing is written.
+- Approve locally and retry with the same parameters and `approvalId`. The approval is one-shot; a changed path/hash/edit list or a used/expired/denied approval fails with the corresponding `APPROVAL_*` error.
+- A no-op patch (`changed: false`) returns before the write-policy/approval step and does not consume an approval.
+- When local approvals are disabled/unavailable, a change-producing patch returns `APPROVAL_REQUIRED`.
 
-## 10. `file_find`
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_FILE`, `INVALID_HASH`, `HASH_MISMATCH`, `INVALID_PATCH`, `PATCH_NOT_APPLIED`, `PATCH_AMBIGUOUS`, `BINARY_FILE`, `FILE_TOO_LARGE`, `WRITE_FAILED`.
+
+## 13. `file_apply_changes`
+
+| Item | Value |
+| --- | --- |
+| Title | `Apply File Changes` |
+| Input | `workspaceId`, `changes[]`, `dryRun?`, `approvalId?` |
+| Permission | Per change; see below |
+| Annotation | Write (`destructiveHint: true`) |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered id |
+| `changes` | array | Yes | — | 1–200 schema entries; effective limit `security.maxBatchChanges` (default 50) |
+| `dryRun` | boolean | No | `false` | Plan only; no files/journal/approval records |
+| `approvalId` | string | No | — | Local approval id returned by `APPROVAL_REQUIRED` |
+| `changes[].type` | string | Yes | — | `write`, `patch`, `copy`, `move`, or `delete` |
+
+Change shapes:
+
+```json
+{ "type": "write", "path": "a.txt", "content": "new", "expectedHash": "<optional current hash>" }
+{ "type": "patch", "path": "a.txt", "expectedHash": "<current hash>", "edits": [{ "oldText": "old", "newText": "new", "replaceAll": false }] }
+{ "type": "copy", "source": "a.txt", "destination": "b.txt", "overwrite": false, "expectedHash": "<required when overwriting>" }
+{ "type": "move", "source": "a.txt", "destination": "b.txt", "expectedHash": "<source hash>", "overwrite": false, "destinationExpectedHash": "<required when overwriting>" }
+{ "type": "delete", "path": "a.txt", "expectedHash": "<current hash>" }
+```
+
+Permission mapping:
+
+- `write` and `patch` require `filesystem.write`.
+- `copy` requires `filesystem.copy`.
+- `move` requires `filesystem.move`.
+- `delete` requires `filesystem.delete`.
+- Any operation may be `allow`, `deny`, or `approval`.
+
+Output:
+
+```json
+{
+  "transactionId": "cs_<uuid>",
+  "dryRun": false,
+  "paramsHash": "<64-hex>",
+  "approvalRequired": false,
+  "wouldChange": true,
+  "applied": [
+    {
+      "index": 0,
+      "type": "write",
+      "status": "applied",
+      "path": "created.txt",
+      "bytesWritten": 8,
+      "sha256": "<64-hex>"
+    }
+  ],
+  "conflicts": [],
+  "truncated": false
+}
+```
+
+- `status` is `would_apply`, `unchanged`, `applied`, `skipped`, `failed`, or `conflict`.
+- `dryRun: true` returns the preflight plan (`would_apply`/`unchanged`/`conflict`), `approvalRequired`, `wouldChange`, and conflicts. It does **not** write files, create journals, create approval records, or consume approvals.
+- A non-dry-run preflight with conflicts throws `POLICY_DENIED` or `CHANGESET_CONFLICT`.
+- `paramsHash` is a stable hash of the workspace + canonical change list. Any change to the set changes the hash and invalidates an old approval.
+- `truncated` is currently always `false` for this tool.
+
+Behavior:
+
+- Changes are applied **in array order**; later changes see earlier results.
+- Only regular files are accepted; directories are rejected (`NOT_A_FILE`). There is **no recursive directory delete** and no directory-tree move.
+- Overwriting an existing file requires `expectedHash`; overwriting a copy/move destination requires `overwrite: true` plus the destination hash. A missing hash returns `HASH_REQUIRED`; a mismatch returns `HASH_MISMATCH` with optional `currentHash`.
+- Duplicate/overlapping paths within one set are rejected as `CONFLICTING_TARGET`. `security.maxBatchBytes` limits total non-delete content bytes; exceeding it adds a `CHANGESET_TOO_LARGE` conflict.
+- Conflict codes (`POLICY_DENIED`, `CONFLICTING_TARGET`, `DESTINATION_EXISTS`, `HASH_REQUIRED`, `CHANGESET_TOO_LARGE`, etc.) are visible in a dry-run `conflicts` list. A non-dry-run preflight returns `POLICY_DENIED` if any conflict is a policy denial; otherwise it returns `CHANGESET_CONFLICT`.
+- `file_apply_changes` is **not a database transaction**. Each file is staged/renamed atomically, but cross-file state can be observed mid-apply; external processes can race with preflight/apply; rollback and recovery are best effort.
+- A journal is written under `<dataDir>/changesets/<transactionId>/journal.json`. Original file content is backed up before write/patch/copy-overwrite/move. Delete moves the file to `<dataDir>/trash/<transactionId>/...` (soft delete), not secure erasure.
+- On failure, applied steps are rolled back in reverse order. If rollback cannot complete, the call returns `ROLLBACK_FAILED` and the journal remains for startup recovery.
+- On Bridge startup, recovery scans only `<dataDir>/changesets`, rolls back incomplete journals it can validate, and cleans completed transaction backups. It never recursively deletes a workspace.
+
+Approval flow:
+
+1. If any change policy is `approval` and `approvalId` is absent, the service creates a pending `apr_<uuid>` and throws `APPROVAL_REQUIRED` with `details.approvalId` and `details.paramsHash`.
+2. Approve locally: `agent-bridge approvals approve apr_<uuid>`.
+3. Retry the **identical** `changes` with `approvalId`. A changed set, expired/used/denied approval, or hash mismatch fails (`APPROVAL_HASH_MISMATCH`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_DENIED`).
+4. One ChangeSet approval covers the whole ordered set; nested write/patch steps are marked authorized and do not double-consume it.
+5. When `approvals.enabled=false`, ChangeSet approval creation fails with `APPROVAL_DISABLED`.
+
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `APPROVAL_DISABLED`, `INVALID_ARGUMENT`, `TOO_MANY_CHANGES`, `INVALID_CHANGE`, `INVALID_HASH`, `INVALID_PATCH`, `PATCH_NOT_APPLIED`, `PATCH_AMBIGUOUS`, `HASH_REQUIRED`, `HASH_MISMATCH`, `NOT_FOUND`, `NOT_A_FILE`, `FILE_TOO_LARGE`, `BINARY_FILE`, `POLICY_DENIED`, `CHANGESET_CONFLICT`, `CHANGESET_FAILED`, `ROLLBACK_FAILED`. Preflight conflict codes such as `CONFLICTING_TARGET`, `DESTINATION_EXISTS`, and `CHANGESET_TOO_LARGE` appear in dry-run `conflicts`; non-dry-run preflight maps them to `CHANGESET_CONFLICT` (or `POLICY_DENIED`).
+
+## 14. `file_find`
 
 | Item | Value |
 | --- | --- |
@@ -605,16 +942,9 @@ Behavior/limits:
 - `scannedEntries` is the number of visited entries, not the number of matches.
 - Result paths are workspace-relative POSIX paths; `mtime` is an ISO time.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_DIRECTORY`, `INVALID_PATTERN`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_DIRECTORY`
-- `INVALID_PATTERN`
-- `INVALID_ARGUMENT`
-
-## 11. `file_search`
+## 15. `file_search`
 
 | Item | Value |
 | --- | --- |
@@ -659,15 +989,9 @@ Behavior/limits:
 - `truncated: true` when `maxResults`, the file/entry limit, or `maxOutputBytes` is reached.
 - `scannedFiles` is the number of regular files visited during traversal.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_DIRECTORY`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_DIRECTORY`
-- `INVALID_ARGUMENT`
-
-## 12. `file_stat`
+## 16. `file_stat`
 
 | Item | Value |
 | --- | --- |
@@ -720,15 +1044,9 @@ Behavior/limits:
 - `mode` is the numeric value of `mode & 0o777`.
 - `mtime` is an ISO time.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`, `NOT_FOUND`, `NOT_A_FILE`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `SYMLINK_NOT_ALLOWED`
-- `NOT_FOUND`, `NOT_A_FILE`
-- `INVALID_ARGUMENT`
-
-## 13. `git_status`
+## 17. `git_status`
 
 | Item | Value |
 | --- | --- |
@@ -766,19 +1084,14 @@ Behavior/limits:
 - A Git timeout (10 seconds), unavailable Git, or execution failure returns `GIT_COMMAND_FAILED`.
 - No absolute paths are returned; error messages also contain no workspace paths.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`, `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`
-- `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`
-
-## 14. `git_diff`
+## 18. `git_diff`
 
 | Item | Value |
 | --- | --- |
 | Title | `Git Diff` |
-| Input | `workspaceId`, `path?`, `staged?`, `maxBytes?` |
+| Input | `workspaceId`, `path?`, `paths?`, `staged?`, `from?`, `to?`, `statOnly?`, `maxBytes?` |
 | Permission | `git.read` |
 | Annotation | Read-only |
 
@@ -788,8 +1101,12 @@ Input:
 | --- | --- | --- | --- | --- |
 | `workspaceId` | string | Yes | — | Registered id |
 | `path` | string | No | — | Optional path filter; workspace-relative, cannot be empty |
-| `staged` | boolean | No | `false` | When `true`, shows the index (staged) diff |
-| `maxBytes` | integer | No | `security.maxOutputBytes` (default 256 KiB) | 1024–1,048,576; also constrained by `security.maxOutputBytes` |
+| `paths` | string[] | No | — | Additional path filters; at most 20 |
+| `staged` | boolean | No | `false` | Show the index (staged) diff |
+| `from` | string | No | — | Left-side commit ref; requires `to`; max 200 chars |
+| `to` | string | No | — | Right-side commit ref; requires `from`; max 200 chars |
+| `statOnly` | boolean | No | `false` | Return `--stat` output instead of a full diff |
+| `maxBytes` | integer | No | `security.maxOutputBytes` | 1024–1,048,576; also clamped by `security.maxOutputBytes` |
 
 Output:
 
@@ -799,36 +1116,32 @@ Output:
   "path": "src/index.ts",
   "staged": false,
   "diff": "diff --git a/src/index.ts b/src/index.ts\n...",
-  "truncated": false
+  "truncated": false,
+  "statOnly": false
 }
 ```
 
 Behavior/limits:
 
 - The workspace must be the repository root; a subdirectory returns `GIT_ROOT_MISMATCH`.
-- Uses `git diff [--cached] --no-ext-diff --no-textconv --no-color --ignore-submodules=all -- <path>`.
-- When `path` is not specified, outputs the diff for the entire workspace; when `path` is omitted, the output object also has no `path`.
-- `path` goes through path-safety and blocked-path validation; an empty string returns `INVALID_PATH`.
-- `maxBytes` is further truncated by `security.maxOutputBytes`: for example, with the default `maxOutputBytes=262144`, even `maxBytes=1048576` still has an effective limit of 256 KiB.
+- `staged=true` cannot be combined with `from`/`to`.
+- `from` and `to` must be supplied together. Each is validated and resolved to a full commit OID via `rev-parse --verify <ref>^{commit}`; invalid/ambiguous refs return `INVALID_REF`.
+- `path` and `paths` are validated by path safety, deduplicated, and passed after `--` as literal pathspecs.
+- Uses `git diff [--cached] [<fromOid> <toOid>] --no-ext-diff --no-textconv --no-color --ignore-submodules=all [--stat] -- <paths>`.
+- When no path filter is specified, the diff covers the whole workspace and the output has no `path`.
+- `maxBytes` is further clamped by `security.maxOutputBytes`.
 - When output reaches the limit, `truncated: true` and `diff` may be cut off midway; a complete diff is never fabricated.
 - External diff, textconv, color, and submodule diffs are not enabled.
-- Output is a text diff; binary files may show a binary notice.
 - A Git timeout/failure returns `GIT_COMMAND_FAILED`.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`, `INVALID_REF`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`
-- `GIT_COMMAND_FAILED`
-
-## 15. `git_log`
+## 19. `git_log`
 
 | Item | Value |
 | --- | --- |
 | Title | `Git Log` |
-| Input | `workspaceId`, `path?`, `maxCount?` |
+| Input | `workspaceId`, `path?`, `maxCount?`, `ref?`, `cursor?`, `author?` |
 | Permission | `git.read` |
 | Annotation | Read-only |
 
@@ -839,6 +1152,9 @@ Input:
 | `workspaceId` | string | Yes | — | Registered id |
 | `path` | string | No | — | Optional path filter; workspace-relative, cannot be empty |
 | `maxCount` | integer | No | `20` | 1–100 |
+| `ref` | string | No | `HEAD` | Commit ref; resolved to an OID |
+| `cursor` | string | No | — | Opaque `nextCursor`; max schema length 2048 |
+| `author` | string | No | — | Literal author filter; 1–200 chars, cannot start with `-` or contain control characters |
 
 Output:
 
@@ -854,7 +1170,8 @@ Output:
       "subject": "Add feature"
     }
   ],
-  "truncated": false
+  "truncated": false,
+  "nextCursor": "<opaque>"
 }
 ```
 
@@ -862,21 +1179,117 @@ Behavior/limits:
 
 - The workspace must be the repository root; a subdirectory returns `GIT_ROOT_MISMATCH`.
 - Uses the NUL-separated `%H%x00%an%x00%aI%x00%s` format; author emails are not returned.
-- Supports an optional path filter; the path goes through safety/blocked validation.
-- `maxCount` defaults to 20 and is at most 100.
+- `ref` is validated and resolved to a full OID. A cursor embeds the offset and resolved OID; using it with a different ref returns `INVALID_CURSOR`, and an unresolvable ref also returns `INVALID_CURSOR`.
+- `author` is passed as a fixed string (`--fixed-strings`), not as a regex.
+- `maxCount` defaults to 20 and is at most 100. `nextCursor` is returned when a full page is available and output was not truncated.
 - `truncated: true` when output exceeds `security.maxOutputBytes` or records are incomplete; only complete records are returned.
 - `--no-show-signature`, no color, no external diff/textconv, and submodules ignored.
 - A Git timeout/failure returns `GIT_COMMAND_FAILED`.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`, `INVALID_REF`, `INVALID_CURSOR`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`
-- `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`
-- `GIT_COMMAND_FAILED`
+## 20. `git_show`
 
-## 16. `agent_list`
+| Item | Value |
+| --- | --- |
+| Title | `Git Show File` |
+| Input | `workspaceId`, `ref`, `path`, `startLine?`, `maxLines?` |
+| Permission | `git.read` |
+| Annotation | Read-only |
+
+Input:
+
+| Field | Type | Required | Default | Constraint |
+| --- | --- | --- | --- | --- |
+| `workspaceId` | string | Yes | — | Registered id |
+| `ref` | string | Yes | — | Commit ref; resolved to a full OID |
+| `path` | string | Yes | — | Workspace-relative file path at that ref; **no `:` in any segment** |
+| `startLine` | integer | No | `1` | 1–1,000,000 |
+| `maxLines` | integer | No | `200` | 1–2000 |
+
+Output (text):
+
+```json
+{
+  "workspaceId": "example",
+  "ref": "<40-or-64-hex resolved OID>",
+  "path": "src/index.ts",
+  "binary": false,
+  "content": "line 1\nline 2",
+  "startLine": 1,
+  "endLine": 2,
+  "totalLines": 2,
+  "size": 14,
+  "sha256": "<64-hex full-blob hash>",
+  "truncated": false
+}
+```
+
+Output (binary):
+
+```json
+{
+  "workspaceId": "example",
+  "ref": "<resolved OID>",
+  "path": "assets/logo.bin",
+  "binary": true,
+  "truncated": false
+}
+```
+
+Behavior/limits:
+
+- The workspace must be the repository root.
+- `ref` is validated/resolved to a full commit OID first; invalid refs return `INVALID_REF`.
+- The path goes through path safety. `:` is rejected in every path segment because Git uses `<oid>:<path>` object-spec syntax (and Windows maps colons to alternate data streams).
+- Reads the blob at the commit with `git show <oid>:<path>` using the same Git hardening.
+- Content containing NUL bytes is reported as `binary: true` with no `content`, line numbers, size, or hash. Note that binary detection is based on the retrieved text stream; it is not a MIME/content classifier.
+- Text output is limited by `startLine`/`maxLines` and `security.maxOutputBytes`; truncation returns only complete lines and `truncated: true`.
+- `size` is the full retrieved blob size; `sha256` is computed over the full retrieved blob, not the selected line range.
+- Output overflow returns `GIT_OUTPUT_TOO_LARGE`; a Git timeout/failure returns `GIT_COMMAND_FAILED`.
+- No absolute paths are returned.
+
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`, `INVALID_REF`, `INVALID_PATH`, `PATH_OUTSIDE_WORKSPACE`, `PATH_BLOCKED`, `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`, `INVALID_ARGUMENT`.
+
+## 21. `git_branch_list`
+
+| Item | Value |
+| --- | --- |
+| Title | `Git Branch List` |
+| Input | `workspaceId` |
+| Permission | `git.read` |
+| Annotation | Read-only |
+
+Output:
+
+```json
+{
+  "workspaceId": "example",
+  "branches": [
+    { "name": "feature", "oid": "<40-or-64-hex>", "type": "branch" },
+    { "name": "origin/main", "oid": "<40-or-64-hex>", "type": "remote", "upstream": "origin/main" }
+  ],
+  "tags": [
+    { "name": "v1.0.0", "oid": "<40-or-64-hex>", "type": "tag" }
+  ],
+  "truncated": false
+}
+```
+
+Behavior/limits:
+
+- The workspace must be the repository root.
+- Uses `git for-each-ref` over local branches, remote-tracking refs, and tags; fixed format `%(refname)%00%(objectname)%00%(objecttype)%00%(upstream:short)`.
+- `branches` contains local and remote entries (`type: "branch"` / `"remote"`); `tags` contains tags (`type: "tag"`). Annotated tags are reported with their tag object OID.
+- `upstream` is a short upstream ref name when configured.
+- Symbolic/dangling `HEAD` entries (for example `refs/remotes/origin/HEAD`) are skipped.
+- Output is bounded to 500 total entries; `truncated: true` when more exist.
+- Remote URLs are never returned; only ref names/OIDs/upstream names.
+- A Git timeout/failure returns `GIT_COMMAND_FAILED`; output overflow returns `GIT_OUTPUT_TOO_LARGE`.
+
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `NOT_A_GIT_REPOSITORY`, `GIT_ROOT_MISMATCH`, `GIT_COMMAND_FAILED`, `GIT_OUTPUT_TOO_LARGE`.
+
+## 22. `agent_list`
 
 | Item | Value |
 | --- | --- |
@@ -901,16 +1314,17 @@ Output:
 ```
 
 - Does not return command paths, model names, provider credentials, or absolute workspace paths.
+- `mode` is the configured default; a task may override it.
 - When `enabled=false`, the adapter is still listed; `agent_run` returns `AGENT_DISABLED`.
 - There is currently only one adapter: `opencode`.
 
-## 17. `agent_run`
+## 23. `agent_run`
 
 | Item | Value |
 | --- | --- |
 | Title | `Run Agent Task` |
-| Input | `workspaceId`, `prompt`, `agentId?` |
-| Permission | `agent.run` |
+| Input | `workspaceId`, `prompt`, `agentId?`, `mode?`, `approvalId?` |
+| Permission | `agent.plan` or `agent.build` |
 | Annotation | Agent write |
 
 Input:
@@ -920,6 +1334,8 @@ Input:
 | `workspaceId` | string | Yes | — | Registered and available workspace |
 | `prompt` | string | Yes | — | 1–16,384 characters; cannot contain NUL |
 | `agentId` | string | No | `opencode` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `mode` | `"plan" \| "build"` | No | configured `agents.opencode.mode` | Per-task mode; checked against `agent.plan`/`agent.build` |
+| `approvalId` | string | No | — | Local approval id when the selected mode requires approval |
 
 A successful output is a task snapshot, usually `running`:
 
@@ -928,6 +1344,7 @@ A successful output is a task snapshot, usually `running`:
   "taskId": "task_...",
   "agentId": "opencode",
   "workspaceId": "example",
+  "mode": "plan",
   "status": "running",
   "createdAt": "2026-12-03T00:00:00.000Z",
   "output": "",
@@ -939,26 +1356,25 @@ A successful output is a task snapshot, usually `running`:
 
 Behavior/limits:
 
-- Returns immediately without waiting for the Agent to finish; use `agent_task_status` to poll. This avoids the Tunnel's 120-second absolute deadline.
-- The workspace must have `agent.run = allow`; otherwise `PERMISSION_DENIED`.
+- Returns immediately without waiting for the Agent to finish; use `agent_task_status` to poll.
+- Checks the selected mode's policy:
+  - `deny` → `PERMISSION_DENIED`;
+  - `approval` + no `approvalId` → creates a pending local approval and returns `APPROVAL_REQUIRED` with `details.approvalId`/`details.paramsHash`;
+  - `approval` + valid `approvalId` → consumes the one-shot approval;
+  - `allow` → runs immediately.
+- An Agent approval is bound to workspace id, agent id, mode, and prompt hash. Changing any of those invalidates the approval.
+- When `approvals.enabled=false` or the approval service is unavailable, an approval-required Agent task returns `APPROVAL_REQUIRED`.
 - When `agents.opencode.maxConcurrent` is reached, returns `AGENT_BUSY`; there is no queue.
-- `mode=plan` is read-only; `mode=build` allows OpenCode to modify files and execute shell commands, and non-interactive `run` auto-approves tools.
+- `plan` is read-only by default; `build` allows OpenCode to modify files and execute shell commands, and non-interactive `run` auto-approves OpenCode tools. A Bridge approval authorizes the task, not each OpenCode tool.
 - The child process uses the workspace root as cwd, but OpenCode is not an OS sandbox and may access files outside the workspace.
-- The prompt does not enter the status response and is not written to Bridge logs; OpenCode/the provider may persist the session.
+- The prompt does not enter the status response and is not written to Bridge logs; OpenCode/the provider may persist the session. Bridge has no Session persistence.
 - Output contains only final text and tool names, not tool arguments/output; the workspace root is replaced with `<workspace>`.
 - Timeout, output overflow, cancellation, or provider errors return the corresponding error code; the task status becomes `failed` / `cancelled`.
 - Tasks exist only in memory, at most 100, with completed tasks evicted after 1 hour; restarts lose them.
 
-Errors:
+Errors: `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`, `PERMISSION_DENIED`, `APPROVAL_REQUIRED`, `APPROVAL_DENIED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`, `APPROVAL_HASH_MISMATCH`, `APPROVAL_NOT_FOUND`, `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `AGENT_BUSY`, `AGENT_SHUTDOWN`, `AGENT_COMMAND_NOT_FOUND`, `AGENT_START_FAILED`, `AGENT_PROVIDER_ERROR`, `AGENT_TIMEOUT`, `AGENT_OUTPUT_LIMIT`, `INVALID_ARGUMENT`.
 
-- `WORKSPACE_NOT_FOUND`, `WORKSPACE_UNAVAILABLE`, `WORKSPACE_CHANGED`
-- `PERMISSION_DENIED`
-- `AGENT_NOT_FOUND`, `AGENT_DISABLED`, `AGENT_BUSY`, `AGENT_SHUTDOWN`
-- `AGENT_COMMAND_NOT_FOUND`, `AGENT_START_FAILED`
-- `AGENT_PROVIDER_ERROR`, `AGENT_TIMEOUT`, `AGENT_OUTPUT_LIMIT`
-- `INVALID_ARGUMENT`
-
-## 18. `agent_task_status`
+## 24. `agent_task_status`
 
 | Item | Value |
 | --- | --- |
@@ -980,6 +1396,7 @@ The output is the complete task snapshot:
   "taskId": "task_...",
   "agentId": "opencode",
   "workspaceId": "example",
+  "mode": "plan",
   "status": "succeeded",
   "createdAt": "2026-12-03T00:00:00.000Z",
   "startedAt": "2026-12-03T00:00:00.000Z",
@@ -993,13 +1410,15 @@ The output is the complete task snapshot:
 ```
 
 - `status` is `running`, `succeeded`, `failed`, or `cancelled`.
+- `mode` is the mode selected for that task.
 - `output` may contain partial text while running; after completion it is the final text. Limited by `agents.opencode.maxOutputBytes`.
 - `toolsUsed` contains only tool names (at most 50), not arguments/output.
 - On failure, `error: { code, message }`; the message is path-redacted and may be replaced with generic text.
 - Does not return prompts, absolute paths, OpenCode session ids, or process ids.
 - If the task does not exist or has been evicted, returns `TASK_NOT_FOUND`.
+- Tasks are in memory only; a Bridge restart loses them.
 
-## 19. `agent_task_cancel`
+## 25. `agent_task_cancel`
 
 | Item | Value |
 | --- | --- |
@@ -1013,20 +1432,42 @@ The output is the complete task snapshot:
 - Cancellation is best effort; Windows uses `taskkill /T /F`, POSIX uses process-group signals.
 - A non-existent or evicted task id returns `TASK_NOT_FOUND`.
 
-## 20. Future Tools (Unimplemented)
+## 26. Approval Flow Summary
+
+Local approval is **never an MCP tool**. The only MCP-visible behavior is `APPROVAL_REQUIRED` and the optional `approvalId` input:
+
+```text
+tool call with policy=approval and no approvalId
+  → pending apr_<uuid> stored under <dataDir>/approvals
+  → MCP error APPROVAL_REQUIRED { approvalId, paramsHash }
+  → local: agent-bridge approvals approve apr_<uuid>
+  → retry the identical call with approvalId
+  → server consumes the approval once and executes
+```
+
+- Direct `file_write` approvals bind path/content/expectedHash/createParents (`fs.write`); direct `file_patch` approvals bind path/expectedHash/edits (`fs.patch`).
+- ChangeSet approvals bind the canonical ordered set (`fs.changeset`) and cover nested writes/patches.
+- Agent approvals bind workspace/agent/mode/prompt.
+- Read operations (`filesystem.read`, `git.read`, `artifact.read`) are allow/deny only; there is no read approval flow.
+- Approvals expire after `approvals.ttlSeconds` (default 300) and cannot be reused.
+- A denied/used/expired/mismatched approval returns a specific `APPROVAL_*` error.
+- Approval records are plaintext and same-user-tamperable; they are not encrypted and are not an audit system.
+
+## 27. Future Tools (Unimplemented)
 
 The following capabilities have **no settled names, parameters, or return schemas**. Do not write clients against them or implement them early:
 
 | Group | Expected phase | Status |
 | --- | --- | --- |
-| Task event stream, per-operation approval, approval validity period | Remaining Phase 2 | Unimplemented; schema undecided |
-| Task persistence, sessions/history, crash recovery | Phase 3 | Unimplemented; schema undecided |
-| File delete/move/rename | Unplanned | Unimplemented; explicitly not provided |
-| Arbitrary command/shell | Unplanned | Not provided by Bridge; OpenCode `build` mode may execute on its own |
+| Task/session persistence, task event stream, audit | Phase 2 | Unimplemented; schema undecided. Tasks are in memory only. |
+| Command profiles / arbitrary command | Phase 2 | Unimplemented; `command.*` permission fields are placeholders. Bridge provides no command tool; OpenCode build may execute commands on its own. |
+| Artifact read/upload | Phase 3 | Unimplemented; `artifact.*` permission fields are placeholders. |
+| Git stage/commit/write | Not scheduled | Unimplemented; `git.stage`/`git.commit` permissions are reserved. |
+| Approval UI, multi-user/TLS, OS sandbox | Phase 4 | Unimplemented. |
 
-The Phase 2 first slice has no per-operation approval: `filesystem.write` and `agent.run` are workspace-level static `allow`/`deny`. Approval must bind a specific operation, arguments, workspace, and validity period, and remains unimplemented.
+There are also **no MCP resources or prompts** in v0.3.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
 
-## 21. Client Integration
+## 28. Client Integration
 
 MCP clients that support Streamable HTTP can use it directly:
 
@@ -1048,7 +1489,7 @@ Using MCP Inspector:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. The Phase 2 integration tests verify via real local HTTP that `tools/list` returns 17 tools; `agent_list`, `agent_run`, `agent_task_status`, and `agent_task_cancel` all have integration tests. A real OpenCode `plan` task has also been verified. **Online Tunnel/ChatGPT is unverified.**
+Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. Integration tests verify via real local HTTP that `tools/list` returns 23 tools. Online Tunnel/ChatGPT is **unverified**.
 
 Agent example:
 
@@ -1064,4 +1505,6 @@ When troubleshooting tool calls:
 - `403`: Host/Origin not in `allowedHosts`.
 - `PATH_BLOCKED` / `SYMLINK_NOT_ALLOWED`: the path was rejected by the security policy, not a Bridge configuration error.
 - `PERMISSION_DENIED`: the workspace does not have the corresponding `allow` permission.
+- `APPROVAL_REQUIRED`: use the `details.approvalId` with the local `approvals` CLI, then retry with `approvalId`.
+- `HASH_MISMATCH`: refresh the file hash with `file_stat`/`file_read` and retry with `expectedHash`.
 - `GIT_ROOT_MISMATCH`: a repository subdirectory was registered; change it to the repository root.

@@ -96,9 +96,11 @@ describe("addWorkspaceToConfig", () => {
       id: "example-project",
       path: realpathSync.native(root),
       permissions: {
-        filesystem: { read: "allow", write: "deny" },
-        git: { read: "allow" },
-        agent: { run: "deny" },
+        filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
+        git: { read: "allow", stage: "deny", commit: "deny" },
+        agent: { plan: "deny", build: "deny" },
+        command: { profiles: "deny", arbitrary: "deny" },
+        artifact: { read: "allow", upload: "deny" },
       },
     });
     expect(result.config.workspaces).toHaveLength(1);
@@ -119,21 +121,23 @@ describe("addWorkspaceToConfig", () => {
       id: "custom-id",
       name: "Custom Name",
       permissions: {
-        filesystem: { read: "allow", write: "allow" },
+        filesystem: { read: "allow", write: "allow", copy: "allow" },
         git: { read: "allow" },
       },
     });
   });
 
-  it("supports --agent without enabling filesystem writes", () => {
+  it("supports --agent without enabling filesystem writes or build mode", () => {
     const parent = makeTempRoot();
     const root = makeDirectory(parent, "agent-project");
     const result = addWorkspaceToConfig(createDefaultConfig(), root, { agent: true });
 
     expect(result.workspace.permissions).toEqual({
-      filesystem: { read: "allow", write: "deny" },
-      git: { read: "allow" },
-      agent: { run: "allow" },
+      filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
+      git: { read: "allow", stage: "deny", commit: "deny" },
+      agent: { plan: "allow", build: "deny" },
+      command: { profiles: "deny", arbitrary: "deny" },
+      artifact: { read: "allow", upload: "deny" },
     });
   });
 
@@ -145,9 +149,17 @@ describe("addWorkspaceToConfig", () => {
     });
 
     expect(result.workspace.permissions).toEqual({
-      filesystem: { read: "allow", write: "allow" },
-      git: { read: "allow" },
-      agent: { run: "allow" },
+      filesystem: {
+        read: "allow",
+        write: "allow",
+        copy: "allow",
+        move: "approval",
+        delete: "approval",
+      },
+      git: { read: "allow", stage: "deny", commit: "deny" },
+      agent: { plan: "allow", build: "approval" },
+      command: { profiles: "deny", arbitrary: "deny" },
+      artifact: { read: "allow", upload: "approval" },
     });
   });
 
@@ -172,9 +184,17 @@ describe("addWorkspaceToConfig", () => {
 
     const updated = setWorkspacePreset(added.config, added.workspace.id, "coding");
     expect(updated.workspaces[0]?.permissions).toEqual({
-      filesystem: { read: "allow", write: "allow" },
-      git: { read: "allow" },
-      agent: { run: "allow" },
+      filesystem: {
+        read: "allow",
+        write: "allow",
+        copy: "allow",
+        move: "approval",
+        delete: "approval",
+      },
+      git: { read: "allow", stage: "deny", commit: "deny" },
+      agent: { plan: "allow", build: "approval" },
+      command: { profiles: "deny", arbitrary: "deny" },
+      artifact: { read: "allow", upload: "approval" },
     });
     expect(updated.workspaces[0]?.path).toBe(added.workspace.path);
   });
@@ -286,10 +306,10 @@ describe("workspace config persistence", () => {
     const reloaded = loadConfigFile(context);
     expect(reloaded.server.port).toBe(8765);
     expect(reloaded.workspaces).toEqual([added.workspace]);
-    expect(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).version).toBe(4);
+    expect(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).version).toBe(5);
   });
 
-  it("migrates a v1 file when editing and writes v3", () => {
+  it("migrates a v1 file when editing and writes v5", () => {
     const home = makeTempRoot();
     const parent = makeTempRoot();
     const root = makeDirectory(parent, "project");
@@ -305,7 +325,7 @@ describe("workspace config persistence", () => {
       server: { port: number };
       workspaces: unknown[];
     };
-    expect(onDisk.version).toBe(4);
+    expect(onDisk.version).toBe(5);
     expect(onDisk.server.port).toBe(9005);
     expect(onDisk.workspaces).toHaveLength(1);
   });

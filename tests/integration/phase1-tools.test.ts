@@ -8,6 +8,7 @@ import { createBridgeServices } from "../../src/mcp/services.js";
 import { type RunningBridgeServer, startBridgeServer } from "../../src/mcp/transport.js";
 import { runCommand } from "../../src/services/process/run.js";
 import { createSilentLogger } from "../../src/shared/logger.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const silentLogger = createSilentLogger();
@@ -66,9 +67,17 @@ function hashOf(value: string | Buffer): string {
 }
 
 interface PermissionsView {
-  readonly filesystem: { readonly read: string; readonly write: string };
-  readonly git: { readonly read: string };
-  readonly agent: { readonly run: string };
+  readonly filesystem: {
+    readonly read: string;
+    readonly write: string;
+    readonly copy: string;
+    readonly move: string;
+    readonly delete: string;
+  };
+  readonly git: { readonly read: string; readonly stage: string; readonly commit: string };
+  readonly agent: { readonly plan: string; readonly build: string };
+  readonly command: { readonly profiles: string; readonly arbitrary: string };
+  readonly artifact: { readonly read: string; readonly upload: string };
 }
 
 interface WorkspaceSummaryView {
@@ -313,53 +322,33 @@ beforeAll(async () => {
   await writeFile(join(repoRoot, "untracked.txt"), "new\n", "utf8");
 
   const parsedConfig = parseConfig({
-    version: 4,
+    version: 5,
     workspaces: [
       {
         id: "writable",
         name: "Writable Workspace",
         path: writableRoot,
-        permissions: {
-          filesystem: { read: "allow", write: "allow" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions({ filesystem: { write: "allow" } }),
       },
       {
         id: "readonly",
         path: readonlyRoot,
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions(),
       },
       {
         id: "repo",
         path: repoRoot,
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions(),
       },
       {
         id: "sub",
         path: join(repoRoot, "sub"),
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions(),
       },
       {
         id: "missing",
         path: join(parentDirectory, "missing"),
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions(),
       },
     ],
   });
@@ -395,11 +384,7 @@ describe("Phase 1 workspace tools", () => {
       name: "Writable Workspace",
       rootLabel: "workspace",
       available: true,
-      permissions: {
-        filesystem: { read: "allow", write: "allow" },
-        git: { read: "allow" },
-        agent: { run: "deny" },
-      },
+      permissions: workspacePermissions({ filesystem: { write: "allow" } }),
     });
     expect(byId.get("missing")).toMatchObject({
       id: "missing",

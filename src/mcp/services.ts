@@ -1,10 +1,16 @@
 import { type AgentRegistry, createAgentRegistry } from "../agents/registry.js";
 import { TaskManager } from "../agents/task-manager.js";
+import { ApprovalService } from "../approval/service.js";
+import { resolveConfigHome } from "../config/index.js";
 import type { BridgeConfig } from "../config/schema.js";
 import { HealthService, type TunnelStatus } from "../core/health.js";
 import { WorkspaceManager } from "../core/workspace/index.js";
+import { ContextService } from "../services/context/index.js";
+import { ChangeSetService } from "../services/filesystem/change-set.js";
+import { FileChangeSetPolicy } from "../services/filesystem/change-set-policy.js";
 import { FileService } from "../services/filesystem/file-service.js";
 import { GitService } from "../services/git/git-service.js";
+import { WorkspaceStatusService } from "../services/workspace/workspace-status.js";
 import type { Logger } from "../shared/logger.js";
 
 /**
@@ -18,24 +24,54 @@ export interface BridgeServices {
   readonly gitService: GitService;
   readonly agentRegistry: AgentRegistry;
   readonly taskManager: TaskManager;
+  readonly approvalService: ApprovalService;
+  readonly changeSetService: ChangeSetService;
+  readonly workspaceStatusService: WorkspaceStatusService;
+  readonly contextService: ContextService;
   readonly health: HealthService;
   readonly logger?: Logger;
+}
+
+export interface BridgeServicesOptions {
+  /** Data directory for approvals/change journals; defaults to AGENT_BRIDGE_HOME. */
+  readonly dataDir?: string;
 }
 
 export function createBridgeServices(
   config: BridgeConfig,
   logger: Logger,
   tunnelStatus?: () => TunnelStatus,
+  options: BridgeServicesOptions = {},
 ): BridgeServices {
   const workspaceManager = new WorkspaceManager(config, logger);
+  const dataDir = options.dataDir ?? resolveConfigHome();
+  const approvalService = new ApprovalService({
+    dataDir,
+    ttlSeconds: config.approvals.ttlSeconds,
+    logger,
+  });
   const fileService = new FileService({
     workspaceManager,
     security: config.security,
     logger,
+    approvals: approvalService,
+    approvalsEnabled: config.approvals.enabled,
   });
   const gitService = new GitService({
     workspaceManager,
     security: config.security,
+    logger,
+  });
+  const changeSetService = new ChangeSetService({
+    workspaceManager,
+    fileService,
+    security: config.security,
+    dataDir,
+    policy: new FileChangeSetPolicy({
+      workspaceManager,
+      approvals: approvalService,
+      approvalsEnabled: config.approvals.enabled,
+    }),
     logger,
   });
   const agentRegistry = createAgentRegistry(config.agents, logger, [
@@ -48,6 +84,28 @@ export function createBridgeServices(
     logger,
     maxConcurrent: config.agents.opencode.maxConcurrent,
     maxOutputBytes: config.agents.opencode.maxOutputBytes,
+    approvalService,
+    approvalsEnabled: config.approvals.enabled,
+  });
+  const workspaceStatusService = new WorkspaceStatusService({
+    workspaceManager,
+    taskManager,
+  });
+  const contextService = new ContextService({
+    workspaceManager,
+    fileService,
+    gitService,
+    security: config.security,
+    getAgentInfo: () => agentRegistry.list(),
+    getTasks: (workspaceId) =>
+      taskManager
+        .list()
+        .filter((task) => task.workspaceId === workspaceId)
+        .map((task) => ({
+          taskId: task.taskId,
+          status: task.status,
+          createdAt: task.createdAt,
+        })),
   });
   const health = new HealthService({
     config,
@@ -60,6 +118,10 @@ export function createBridgeServices(
     gitService,
     agentRegistry,
     taskManager,
+    approvalService,
+    changeSetService,
+    workspaceStatusService,
+    contextService,
     health,
     logger,
   };

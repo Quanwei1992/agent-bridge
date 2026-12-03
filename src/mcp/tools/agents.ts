@@ -23,7 +23,7 @@ export function registerAgentTools(server: McpServer, services: BridgeServices):
     {
       title: "List Agents",
       description:
-        "List local agent adapters and whether they are enabled. Currently supports OpenCode in plan (read-only) or build (explicit opt-in) mode.",
+        "List local agent adapters and whether they are enabled. Currently supports OpenCode plan or build mode. Plan is not an OS sandbox and may read outside the workspace; build is local code execution and is explicitly opt-in.",
       outputSchema: agentListOutputSchema,
       annotations: TOOL_ANNOTATIONS.readOnly,
     },
@@ -35,7 +35,7 @@ export function registerAgentTools(server: McpServer, services: BridgeServices):
     {
       title: "Run Agent Task",
       description:
-        "Submit an asynchronous task to a local agent. Returns a task id immediately; use agent_task_status to poll and agent_task_cancel to cancel. The workspace must allow agent.run.",
+        "Submit an asynchronous task to a local agent. Returns a task id immediately; use agent_task_status to poll and agent_task_cancel to cancel. The workspace must allow agent.plan or agent.build; build may require a local approvalId. Plan is not an OS sandbox.",
       inputSchema: agentRunInputSchema,
       outputSchema: agentTaskSnapshotSchema,
       annotations: TOOL_ANNOTATIONS.agentRun,
@@ -47,6 +47,8 @@ export function registerAgentTools(server: McpServer, services: BridgeServices):
             workspaceId: input.workspaceId,
             agentId: input.agentId ?? "opencode",
             prompt: input.prompt,
+            ...(input.mode === undefined ? {} : { mode: input.mode }),
+            ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
           }),
         services.logger,
       ),

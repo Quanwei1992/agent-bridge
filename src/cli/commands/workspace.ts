@@ -7,10 +7,19 @@ import {
   saveConfig,
   type WorkspaceConfig,
 } from "../../config/index.js";
-import { parseConfig, WORKSPACE_ID_PATTERN } from "../../config/schema.js";
+import {
+  parseConfig,
+  WORKSPACE_ID_PATTERN,
+  type WorkspacePermissionsConfig,
+} from "../../config/schema.js";
 import { WorkspaceManager } from "../../core/workspace/index.js";
 import { BridgeError } from "../../shared/errors.js";
-import { parseWorkspacePreset, permissionsForPreset, type WorkspacePreset } from "../presets.js";
+import {
+  formatWorkspacePermissions,
+  parseWorkspacePreset,
+  permissionsForPreset,
+  type WorkspacePreset,
+} from "../presets.js";
 
 export interface AddWorkspaceOptions {
   readonly id?: string;
@@ -175,15 +184,22 @@ export function addWorkspaceToConfig(
     });
   }
 
-  const permissions =
+  const canWrite = options.write === true;
+  const canPlan = options.agent === true;
+  const permissions: WorkspacePermissionsConfig =
     options.preset === undefined
       ? {
           filesystem: {
-            read: "allow" as const,
-            write: options.write === true ? ("allow" as const) : ("deny" as const),
+            read: "allow",
+            write: canWrite ? "allow" : "deny",
+            copy: canWrite ? "allow" : "deny",
+            move: "deny",
+            delete: "deny",
           },
-          git: { read: "allow" as const },
-          agent: { run: options.agent === true ? ("allow" as const) : ("deny" as const) },
+          git: { read: "allow", stage: "deny", commit: "deny" },
+          agent: { plan: canPlan ? "allow" : "deny", build: "deny" },
+          command: { profiles: "deny", arbitrary: "deny" },
+          artifact: { read: "allow", upload: "deny" },
         }
       : permissionsForPreset(options.preset);
 
@@ -249,8 +265,11 @@ function createAddCommand(): Command {
     .option("--id <id>", "workspace id (default: derived from the directory name)")
     .option("--name <name>", "display name")
     .option("--preset <preset>", "permission preset: readonly, review, write, coding")
-    .option("--write", "allow filesystem writes for this workspace (default: deny)")
-    .option("--agent", "allow the configured agent to run in this workspace (default: deny)")
+    .option(
+      "--write",
+      "allow filesystem writes and copies (move/delete stay denied; default: deny)",
+    )
+    .option("--agent", "allow agent plan mode (build stays denied; default: deny)")
     .action(
       (inputPath: string, options: Omit<AddWorkspaceOptions, "preset"> & { preset?: string }) => {
         const context = { env: process.env };
@@ -266,9 +285,7 @@ function createAddCommand(): Command {
         process.stdout.write(
           `Added workspace "${workspace.id}" (${workspaceDisplayName(workspace)}) at ${workspace.path}\n`,
         );
-        process.stdout.write(
-          `  filesystem.read=${workspace.permissions.filesystem.read}  filesystem.write=${workspace.permissions.filesystem.write}  git.read=${workspace.permissions.git.read}  agent.run=${workspace.permissions.agent.run}\n`,
-        );
+        process.stdout.write(`${formatWorkspacePermissions(workspace.permissions)}\n`);
         process.stdout.write(`\nSaved config to ${configFile}\n`);
         process.stdout.write("Next step: run agent-bridge start.\n");
       },
@@ -288,25 +305,19 @@ function createListCommand(): Command {
     }
 
     const paths = new Map(config.workspaces.map((workspace) => [workspace.id, workspace.path]));
-    const idWidth = Math.max("ID".length, ...summaries.map((summary) => summary.id.length));
-    const nameWidth = Math.max("NAME".length, ...summaries.map((summary) => summary.name.length));
 
-    process.stdout.write(
-      `${"ID".padEnd(idWidth)}  ${"NAME".padEnd(nameWidth)}  ${"AVAILABLE".padEnd(9)}  ${"READ".padEnd(5)}  ${"WRITE".padEnd(5)}  ${"GIT".padEnd(5)}  ${"AGENT".padEnd(5)}  PATH\n`,
-    );
-
-    for (const summary of summaries) {
-      const permissions = summary.permissions;
+    for (const [index, summary] of summaries.entries()) {
       const path = paths.get(summary.id) ?? "";
       const availability = summary.available ? "yes" : "no";
       const reason =
         summary.available || summary.unavailableReason === undefined
           ? ""
-          : `  (${summary.unavailableReason})`;
+          : ` (${summary.unavailableReason})`;
 
-      process.stdout.write(
-        `${summary.id.padEnd(idWidth)}  ${summary.name.padEnd(nameWidth)}  ${availability.padEnd(9)}  ${permissions.filesystem.read.padEnd(5)}  ${permissions.filesystem.write.padEnd(5)}  ${permissions.git.read.padEnd(5)}  ${permissions.agent.run.padEnd(5)}  ${path}${reason}\n`,
-      );
+      if (index > 0) process.stdout.write("\n");
+      process.stdout.write(`${summary.id}  ${summary.name}  available=${availability}${reason}\n`);
+      process.stdout.write(`${formatWorkspacePermissions(summary.permissions)}\n`);
+      process.stdout.write(`path: ${path}\n`);
     }
   });
 }
@@ -329,9 +340,7 @@ function createSetCommand(): Command {
       }
 
       process.stdout.write(`Updated workspace "${workspace.id}" permissions.\n`);
-      process.stdout.write(
-        `  filesystem.read=${workspace.permissions.filesystem.read}  filesystem.write=${workspace.permissions.filesystem.write}  git.read=${workspace.permissions.git.read}  agent.run=${workspace.permissions.agent.run}\n`,
-      );
+      process.stdout.write(`${formatWorkspacePermissions(workspace.permissions)}\n`);
       process.stdout.write(`\nSaved config to ${configFile}\n`);
     });
 }

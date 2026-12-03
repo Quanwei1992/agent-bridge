@@ -6,7 +6,7 @@ import {
   originValidation,
   toNodeHandler,
 } from "@modelcontextprotocol/node";
-import { type ServiceUrls, serviceUrls } from "../config/index.js";
+import { resolveConfigHome, type ServiceUrls, serviceUrls } from "../config/index.js";
 import type { BridgeConfig } from "../config/schema.js";
 import { errorKind, errorMessage } from "../shared/errors.js";
 import { createLogger, type Logger } from "../shared/logger.js";
@@ -38,8 +38,14 @@ export interface StartBridgeServerOptions {
   readonly services?: BridgeServices;
 }
 
-function createServices(config: BridgeConfig, logger: Logger): BridgeServices {
-  return createBridgeServices(config, logger);
+function createServices(
+  config: BridgeConfig,
+  logger: Logger,
+  env: NodeJS.ProcessEnv,
+): BridgeServices {
+  return createBridgeServices(config, logger, undefined, {
+    dataDir: resolveConfigHome({ env }),
+  });
 }
 
 export interface RunningBridgeServer {
@@ -169,8 +175,19 @@ export async function startBridgeServer(
   const logger = options.logger ?? createLogger({ level: config.logging.level });
   const services =
     options.services === undefined
-      ? createServices(config, logger)
+      ? createServices(config, logger, env)
       : { ...options.services, logger: options.services.logger ?? logger };
+
+  try {
+    const recovery = await services.changeSetService.recoverPendingChangesets();
+    if (recovery.failed.length > 0) {
+      logger.warn("change-set recovery reported failures", {
+        failed: recovery.failed.length,
+      });
+    }
+  } catch (error) {
+    logger.warn("change-set recovery failed", { error: errorKind(error) });
+  }
 
   const mcpHandler = createBridgeMcpHandler(services);
   const maxRequestBodyBytes = Math.max(MIN_REQUEST_BODY_BYTES, config.security.maxFileBytes * 2);

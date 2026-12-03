@@ -2,11 +2,13 @@ import { randomBytes } from "node:crypto";
 import type { Stats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { chmod, lstat, mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import picomatch from "picomatch";
+import type { ApprovalService } from "../../approval/service.js";
 import type { SecurityConfig } from "../../config/schema.js";
 import {
   assertPermission,
+  permissionFor,
   type ResolvedWorkspace,
   resolveWorkspacePath,
   type WorkspaceManager,
@@ -26,6 +28,9 @@ import {
 import {
   type FileFindResult,
   type FilePatchResult,
+  type FileReadBatchEntry,
+  type FileReadBatchInput,
+  type FileReadBatchResult,
   type FileReadResult,
   type FileSearchResult,
   FileServiceError,
@@ -40,6 +45,7 @@ const HASH_PATTERN = /^[a-fA-F0-9]{64}$/;
 const MAX_TREE_DEPTH = 5;
 const MAX_TREE_ENTRIES = 2_000;
 const MAX_READ_LINES = 2_000;
+const MAX_BATCH_READ_FILES = 50;
 const MAX_FIND_RESULTS = 500;
 const MAX_SEARCH_RESULTS = 200;
 const MAX_PATCH_EDITS = 50;
@@ -93,6 +99,36 @@ function mtimeIso(mtimeMs: number | undefined): string {
 }
 
 /**
+ * Normalizes a caller path for error reporting without echoing absolute paths.
+ * Returns an empty string when the path is not a safe relative path.
+ */
+function displayInputPath(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0")) return "";
+
+  const slashed = trimmed.replaceAll("\\", "/");
+  if (slashed.startsWith("/") || /^[A-Za-z]:/.test(slashed) || slashed.startsWith("~")) {
+    return "";
+  }
+
+  const normalized = posix.normalize(slashed);
+  if (normalized === "." || normalized === ".." || normalized.startsWith("../")) return "";
+  return normalized;
+}
+
+/** Converts a per-file failure into a short, path-free result entry. */
+function batchError(error: unknown, workspaceRoot: string): { code: string; message: string } {
+  if (error instanceof BridgeError) {
+    return {
+      code: error.code,
+      message: error.message.replaceAll(workspaceRoot, "<workspace>"),
+    };
+  }
+  return { code: "FILE_READ_FAILED", message: "File could not be read." };
+}
+
+/**
  * Bounded file operations over a registered workspace. Every caller path is
  * resolved through the frozen path-safety helper; symlinks, junctions and
  * blocked paths are rejected before filesystem access.
@@ -101,11 +137,15 @@ export class FileService {
   private readonly workspaceManager: WorkspaceManager;
   private readonly security: SecurityConfig;
   private readonly logger: Logger | undefined;
+  private readonly approvals: ApprovalService | undefined;
+  private readonly approvalsEnabled: boolean;
 
   constructor(options: FileServiceOptions) {
     this.workspaceManager = options.workspaceManager;
     this.security = options.security;
     this.logger = options.logger;
+    this.approvals = options.approvals;
+    this.approvalsEnabled = options.approvalsEnabled ?? false;
   }
 
   async tree(
@@ -234,6 +274,137 @@ export class FileService {
     };
   }
 
+  /**
+   * Reads a bounded set of text files from one workspace.
+   *
+   * The workspace read permission is checked once up front; each file still
+   * goes through `read`, which re-validates the workspace root, path safety,
+   * binary detection and per-file output limits. A per-file failure is captured
+   * as `error` instead of failing the whole batch.
+   *
+   * Content is accumulated until `maxBytes` (clamped to
+   * `security.maxOutputBytes`) would be exceeded. Only complete file contents
+   * are included: when the next file cannot fit, its metadata is returned
+   * without `content`, the batch is marked `truncated`, and later files are not
+   * read. Individual entries also report truncation caused by `maxLines` or the
+   * per-file output limit.
+   */
+  async readBatch(workspaceId: string, input: FileReadBatchInput): Promise<FileReadBatchResult> {
+    const workspace = await this.requireWorkspace(workspaceId, "read");
+
+    if (!Array.isArray(input.files)) {
+      fail("INVALID_ARGUMENT", "files must be an array.");
+    }
+    if (input.files.length > MAX_BATCH_READ_FILES) {
+      fail("INVALID_ARGUMENT", `files must contain at most ${MAX_BATCH_READ_FILES} entries.`);
+    }
+
+    const maxBytes = integerOption(
+      input.maxBytes,
+      this.security.maxOutputBytes,
+      1,
+      this.security.maxOutputBytes,
+      "maxBytes",
+    );
+    const entries: FileReadBatchEntry[] = [];
+    let totalBytes = 0;
+    let truncated = false;
+
+    for (const request of input.files) {
+      if (
+        request === null ||
+        typeof request !== "object" ||
+        typeof request.path !== "string" ||
+        request.path.length === 0
+      ) {
+        entries.push({
+          path: displayInputPath(request?.path),
+          truncated: false,
+          encoding: "utf-8",
+          error: {
+            code: "INVALID_ARGUMENT",
+            message: "files entries must contain a non-empty path.",
+          },
+        });
+        continue;
+      }
+
+      try {
+        const read = await this.read(workspaceId, {
+          path: request.path,
+          ...(request.startLine === undefined ? {} : { startLine: request.startLine }),
+          ...(request.maxLines === undefined ? {} : { maxLines: request.maxLines }),
+        });
+
+        const bytes = Buffer.byteLength(read.content, "utf8");
+        const size = await this.batchFileSize(workspaceId, read.path);
+
+        if (totalBytes + bytes > maxBytes) {
+          entries.push({
+            path: read.path,
+            startLine: read.startLine,
+            endLine: read.endLine,
+            totalLines: read.totalLines,
+            truncated: true,
+            sha256: read.sha256,
+            ...(size === undefined ? {} : { size }),
+            encoding: "utf-8",
+          });
+          truncated = true;
+          break;
+        }
+
+        entries.push({
+          path: read.path,
+          content: read.content,
+          startLine: read.startLine,
+          endLine: read.endLine,
+          totalLines: read.totalLines,
+          truncated: read.truncated,
+          sha256: read.sha256,
+          ...(size === undefined ? {} : { size }),
+          encoding: "utf-8",
+        });
+        totalBytes += bytes;
+      } catch (error) {
+        const info = batchError(error, workspace.root);
+        entries.push({
+          path: displayInputPath(request.path),
+          truncated: false,
+          encoding: "utf-8",
+          error: info,
+        });
+      }
+    }
+
+    this.logger?.debug("file.readBatch", {
+      workspaceId,
+      requested: input.files.length,
+      returned: entries.length,
+      totalBytes,
+      truncated,
+    });
+
+    return {
+      workspaceId,
+      files: entries,
+      totalBytes,
+      maxBytes,
+      truncated,
+    };
+  }
+
+  private async batchFileSize(workspaceId: string, path: string): Promise<number | undefined> {
+    try {
+      const info = await this.stat(workspaceId, { path, includeHash: false });
+      return info.type === "file" ? info.size : undefined;
+    } catch {
+      // Size is metadata only; a file that disappears after the read still has
+      // its content returned (or is reported by the read itself).
+      return undefined;
+    }
+  }
+
   async write(
     workspaceId: string,
     input: {
@@ -241,9 +412,17 @@ export class FileService {
       content: string;
       expectedHash?: string;
       createParents?: boolean;
+      approvalId?: string;
+      /** Internal: ChangeSet already authorized/consumed the whole set. */
+      skipApprovalCheck?: boolean;
     },
   ): Promise<FileWriteResult> {
-    const workspace = await this.requireWorkspace(workspaceId, "write");
+    const workspace = await this.workspaceManager.require(workspaceId);
+    if (permissionFor(workspace, "filesystem", "write") === "deny") {
+      throw new BridgeError(`Workspace "${workspace.id}" denies filesystem.write.`, {
+        code: "PERMISSION_DENIED",
+      });
+    }
     if (typeof input.content !== "string") {
       fail("INVALID_ARGUMENT", "content must be a string.");
     }
@@ -289,6 +468,23 @@ export class FileService {
       throw hashMismatch(undefined);
     }
 
+    await this.authorizeWrite({
+      workspace,
+      operation: "fs.write",
+      target: resolved.relative,
+      params: {
+        path: resolved.relative,
+        content: input.content,
+        expectedHash,
+        createParents: input.createParents === true,
+      },
+      ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+      skipApprovalCheck: input.skipApprovalCheck === true,
+      riskSummary: created
+        ? "Create one file in the workspace."
+        : "Overwrite one existing file in the workspace.",
+    });
+
     if (created) {
       if (input.createParents === true) {
         await this.ensureParentDirectories(workspace, resolved.relative);
@@ -329,9 +525,17 @@ export class FileService {
       path: string;
       expectedHash: string;
       edits: Array<{ oldText: string; newText: string; replaceAll?: boolean }>;
+      approvalId?: string;
+      /** Internal: ChangeSet already authorized/consumed the whole set. */
+      skipApprovalCheck?: boolean;
     },
   ): Promise<FilePatchResult> {
-    const workspace = await this.requireWorkspace(workspaceId, "write");
+    const workspace = await this.workspaceManager.require(workspaceId);
+    if (permissionFor(workspace, "filesystem", "write") === "deny") {
+      throw new BridgeError(`Workspace "${workspace.id}" denies filesystem.write.`, {
+        code: "PERMISSION_DENIED",
+      });
+    }
     const expectedHash = normalizeExpectedHash(input.expectedHash);
     const resolved = await resolveWorkspacePath(workspace, this.security, input.path, {
       requireFile: true,
@@ -429,6 +633,20 @@ export class FileService {
         changed: false,
       };
     }
+
+    await this.authorizeWrite({
+      workspace,
+      operation: "fs.patch",
+      target: resolved.relative,
+      params: {
+        path: resolved.relative,
+        expectedHash,
+        edits: input.edits,
+      },
+      ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+      skipApprovalCheck: input.skipApprovalCheck === true,
+      riskSummary: "Patch one text file in the workspace.",
+    });
 
     const info = await lstat(resolved.absolute);
     const committed = await this.commitFile({
@@ -707,6 +925,60 @@ export class FileService {
     const workspace = await this.workspaceManager.require(workspaceId);
     assertPermission(workspace, "filesystem", action);
     return workspace;
+  }
+
+  /**
+   * Direct file_write/file_patch can be gated by `filesystem.write=approval`.
+   * ChangeSet passes `skipApprovalCheck` because it already authorized and
+   * consumed one approval for the whole ordered set.
+   */
+  private async authorizeWrite(input: {
+    workspace: ResolvedWorkspace;
+    operation: "fs.write" | "fs.patch";
+    target: string;
+    params: Record<string, unknown>;
+    approvalId?: string;
+    skipApprovalCheck: boolean;
+    riskSummary: string;
+  }): Promise<void> {
+    const policy = permissionFor(input.workspace, "filesystem", "write");
+    if (policy === "allow") return;
+
+    if (policy === "deny") {
+      throw new BridgeError(`Workspace "${input.workspace.id}" denies filesystem.write.`, {
+        code: "PERMISSION_DENIED",
+      });
+    }
+
+    if (input.skipApprovalCheck) return;
+
+    const approvals = this.approvals;
+    if (approvals === undefined || !this.approvalsEnabled) {
+      throw new BridgeError(
+        `Workspace "${input.workspace.id}" requires approval for filesystem.write, but local approvals are unavailable.`,
+        { code: "APPROVAL_REQUIRED" },
+      );
+    }
+
+    const paramsHash = approvals.hashParams(input.params);
+    if (input.approvalId === undefined) {
+      const request = await approvals.createRequest({
+        workspaceId: input.workspace.id,
+        operation: input.operation,
+        target: input.target,
+        paramsHash,
+        riskSummary: input.riskSummary,
+      });
+      throw new BridgeError(
+        `Workspace "${input.workspace.id}" requires approval for filesystem.write.`,
+        {
+          code: "APPROVAL_REQUIRED",
+          details: { approvalId: request.approvalId, paramsHash },
+        },
+      );
+    }
+
+    await approvals.consume(input.approvalId, paramsHash);
   }
 
   private async readFile(absolute: string, maximumBytes: number): Promise<Buffer> {

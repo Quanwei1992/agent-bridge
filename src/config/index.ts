@@ -80,7 +80,7 @@ export interface LoadConfigOptions {
 
 /**
  * Reads and parses the config file without applying environment overrides or
- * writing anything back. Versions 1-3 are migrated to version 4 in memory.
+ * writing anything back. Versions 1-4 are migrated to version 5 in memory.
  */
 export function loadConfigFile(context: ConfigContext = {}): BridgeConfig {
   const path = configPath(context);
@@ -161,7 +161,7 @@ export function initConfig(
 }
 
 /**
- * Validates and writes a version 4 config atomically: a temporary file in the
+ * Validates and writes a version 5 config atomically: a temporary file in the
  * config directory is renamed over the target. Windows `rename` replaces an
  * existing file, and the temporary file is created with owner-only permissions
  * as a best effort. Returns the config path.
@@ -231,16 +231,25 @@ export function serviceUrls(config: BridgeConfig, port = config.server.port): Se
 export { configPath, resolveConfigHome } from "./paths.js";
 export type {
   AgentsConfig,
+  ApprovalConfig,
   BridgeConfig,
   OpenCodeAgentConfig,
+  PermissionPolicy,
   SecurityConfig,
   WorkspaceConfig,
   WorkspacePermissionsConfig,
 } from "./schema.js";
 export {
+  createDefaultApprovalsConfig,
   createDefaultConfig,
   createDefaultOpenCodeAgentConfig,
   createDefaultSecurityConfig,
+  DEFAULT_APPROVAL_TTL_SECONDS,
   DEFAULT_BLOCKED_PATHS,
   DEFAULT_IGNORED_DIRECTORIES,
+  DEFAULT_MAX_BATCH_BYTES,
+  DEFAULT_MAX_BATCH_CHANGES,
+  DEFAULT_MAX_CONTEXT_BYTES,
+  MAX_APPROVAL_TTL_SECONDS,
+  MIN_APPROVAL_TTL_SECONDS,
 } from "./schema.js";

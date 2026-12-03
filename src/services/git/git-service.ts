@@ -9,22 +9,45 @@ import {
 } from "../../core/workspace/index.js";
 import { BridgeError } from "../../shared/errors.js";
 import type { Logger } from "../../shared/logger.js";
+import { sha256, splitLinesWithEndings } from "../filesystem/internal.js";
 import { type RunCommandResult, runCommand } from "../process/run.js";
 import type {
+  GitBranchInfo,
+  GitBranchListResult,
+  GitDiffInput,
   GitDiffResult,
   GitLogCommit,
+  GitLogInput,
   GitLogResult,
+  GitRefType,
   GitServiceOptions,
+  GitShowInput,
+  GitShowResult,
   GitStatusFile,
   GitStatusResult,
 } from "./types.js";
 
 const SHA1_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const LOG_FORMAT = "%H%x00%an%x00%aI%x00%s";
+const BRANCH_FORMAT = "%(refname)%00%(objectname)%00%(objecttype)%00%(upstream:short)";
 const GIT_TIMEOUT_MS = 10_000;
 const MAX_DIFF_BYTES = 1_048_576;
 const MAX_LOG_COUNT = 100;
 const DEFAULT_LOG_COUNT = 20;
+const MAX_DIFF_PATHS = 20;
+const MAX_REF_LENGTH = 200;
+const MAX_AUTHOR_LENGTH = 200;
+const MAX_CURSOR_LENGTH = 4_096;
+const MAX_SHOW_LINES = 2_000;
+const DEFAULT_SHOW_LINES = 200;
+const MAX_BRANCH_ENTRIES = 500;
+const GIT_OID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+const REF_TYPE_ORDER: Record<GitRefType, number> = {
+  branch: 0,
+  remote: 1,
+  tag: 2,
+};
 
 /**
  * Environment variables that are safe to pass to Git. Everything beginning
@@ -96,6 +119,26 @@ function outputTooLarge(): BridgeError {
   return new BridgeError("Git output exceeds the configured limit.", {
     code: "GIT_OUTPUT_TOO_LARGE",
   });
+}
+
+function invalidArgument(message: string): BridgeError {
+  return new BridgeError(message, { code: "INVALID_ARGUMENT" });
+}
+
+function invalidRef(): BridgeError {
+  return new BridgeError("The Git reference is invalid.", { code: "INVALID_REF" });
+}
+
+function invalidCursor(): BridgeError {
+  return new BridgeError("The Git log cursor is invalid.", { code: "INVALID_CURSOR" });
+}
+
+function hasControlCharacters(value: string): boolean {
+  for (const character of value) {
+    const code = character.codePointAt(0);
+    if (code !== undefined && (code < 0x20 || code === 0x7f)) return true;
+  }
+  return false;
 }
 
 function integerOption(value: number | undefined, fallback: number, maximum: number): number {
@@ -214,6 +257,138 @@ function parseLog(
   };
 }
 
+function compareRefs(left: GitBranchInfo, right: GitBranchInfo): number {
+  const typeOrder = REF_TYPE_ORDER[left.type] - REF_TYPE_ORDER[right.type];
+  if (typeOrder !== 0) return typeOrder;
+  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0;
+}
+
+function parseBranchList(raw: string): {
+  branches: GitBranchInfo[];
+  tags: GitBranchInfo[];
+  total: number;
+} {
+  const branches: GitBranchInfo[] = [];
+  const tags: GitBranchInfo[] = [];
+
+  for (const line of raw.split("\n")) {
+    if (line.length === 0) continue;
+    const fields = line.split("\0");
+    if (fields.length !== 4) continue;
+
+    const refname = fields[0] ?? "";
+    const oid = fields[1] ?? "";
+    const objectType = fields[2] ?? "";
+    const upstream = fields[3] ?? "";
+    if (!GIT_OID_PATTERN.test(oid)) continue;
+
+    let name: string;
+    let type: GitRefType;
+
+    if (refname.startsWith("refs/heads/")) {
+      if (objectType !== "commit") continue;
+      name = refname.slice("refs/heads/".length);
+      type = "branch";
+    } else if (refname.startsWith("refs/remotes/")) {
+      if (objectType !== "commit") continue;
+      name = refname.slice("refs/remotes/".length);
+      type = "remote";
+    } else if (refname.startsWith("refs/tags/")) {
+      if (objectType !== "commit" && objectType !== "tag") continue;
+      name = refname.slice("refs/tags/".length);
+      type = "tag";
+    } else {
+      continue;
+    }
+
+    if (name.length === 0) continue;
+    // HEAD refs (notably `refs/remotes/<remote>/HEAD`) are symbolic and may
+    // dangle; they are not useful branch entries.
+    if (type !== "tag" && (name === "HEAD" || name.endsWith("/HEAD"))) continue;
+
+    const info: GitBranchInfo = {
+      name,
+      oid,
+      type,
+      ...(upstream.length === 0 ? {} : { upstream }),
+    };
+    if (type === "tag") tags.push(info);
+    else branches.push(info);
+  }
+
+  branches.sort(compareRefs);
+  tags.sort(compareRefs);
+  return { branches, tags, total: branches.length + tags.length };
+}
+
+interface LogCursor {
+  readonly offset: number;
+  readonly ref: string;
+}
+
+function encodeLogCursor(offset: number, ref: string): string {
+  return Buffer.from(JSON.stringify({ v: 1, offset, ref }), "utf8").toString("base64");
+}
+
+function parseLogCursor(value: string): LogCursor {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > MAX_CURSOR_LENGTH ||
+    value.length % 4 !== 0 ||
+    !BASE64_PATTERN.test(value)
+  ) {
+    throw invalidCursor();
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(value, "base64").toString("utf8"));
+  } catch {
+    throw invalidCursor();
+  }
+
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalidCursor();
+  }
+
+  const record = parsed as {
+    readonly v?: unknown;
+    readonly offset?: unknown;
+    readonly ref?: unknown;
+  };
+
+  if (record.v !== 1) throw invalidCursor();
+  if (
+    typeof record.offset !== "number" ||
+    !Number.isSafeInteger(record.offset) ||
+    record.offset < 0
+  ) {
+    throw invalidCursor();
+  }
+  if (typeof record.ref !== "string" || !GIT_OID_PATTERN.test(record.ref)) {
+    throw invalidCursor();
+  }
+
+  return { offset: record.offset, ref: record.ref };
+}
+
+function validateAuthor(value: string): string {
+  if (typeof value !== "string") {
+    throw invalidArgument("author must be a string.");
+  }
+  if (value.length > MAX_AUTHOR_LENGTH) {
+    throw invalidArgument(`author must be at most ${MAX_AUTHOR_LENGTH} characters.`);
+  }
+  if (value.startsWith("-")) {
+    throw invalidArgument("author must not start with '-'.");
+  }
+  if (hasControlCharacters(value)) {
+    throw invalidArgument("author must not contain control characters.");
+  }
+  return value;
+}
+
 /**
  * Read-only Git operations. The workspace must be the exact repository root;
  * parent repositories and nested repositories are rejected. Every command uses
@@ -272,27 +447,44 @@ export class GitService {
     };
   }
 
-  async diff(
-    workspaceId: string,
-    input: { path?: string; staged?: boolean; maxBytes?: number },
-  ): Promise<GitDiffResult> {
+  async diff(workspaceId: string, input: GitDiffInput): Promise<GitDiffResult> {
     const { workspace, emptyTree } = await this.prepare(workspaceId);
     const maxBytes = Math.min(
       integerOption(input.maxBytes, this.security.maxOutputBytes, MAX_DIFF_BYTES),
       this.security.maxOutputBytes,
     );
     const staged = input.staged === true;
-    const gitPath =
-      input.path === undefined ? undefined : await this.resolveGitPath(workspace, input.path);
+    const statOnly = input.statOnly === true;
+    const fromInput = input.from;
+    const toInput = input.to;
+
+    if (staged && (fromInput !== undefined || toInput !== undefined)) {
+      throw invalidArgument("staged cannot be combined with from/to.");
+    }
+    if ((fromInput === undefined) !== (toInput === undefined)) {
+      throw invalidArgument("from and to must be provided together.");
+    }
+
+    const pathspecs = await this.resolveDiffPaths(workspace, input.path, input.paths);
+    const gitPath = input.path === undefined ? undefined : pathspecs[0];
+
+    let fromOid: string | undefined;
+    let toOid: string | undefined;
+    if (fromInput !== undefined && toInput !== undefined) {
+      fromOid = await this.resolveCommitRef(workspace, emptyTree, fromInput);
+      toOid = await this.resolveCommitRef(workspace, emptyTree, toInput);
+    }
 
     const args = [
       "diff",
       ...(staged ? ["--cached"] : []),
+      ...(fromOid === undefined || toOid === undefined ? [] : [fromOid, toOid]),
       "--no-ext-diff",
       "--no-textconv",
       "--no-color",
       "--ignore-submodules=all",
-      ...(gitPath === undefined ? [] : ["--", gitPath]),
+      ...(statOnly ? ["--stat"] : []),
+      ...(pathspecs.length === 0 ? [] : ["--", ...pathspecs]),
     ];
 
     const result = await this.runGit(workspace, this.baseArgs(emptyTree, args), maxBytes);
@@ -302,7 +494,11 @@ export class GitService {
     this.logger?.debug("git.diff", {
       workspaceId,
       path: gitPath,
+      paths: pathspecs.length,
       staged,
+      statOnly,
+      from: fromOid,
+      to: toOid,
       truncated: result.stdoutTruncated,
     });
 
@@ -312,18 +508,129 @@ export class GitService {
       staged,
       diff: result.stdout,
       truncated: result.stdoutTruncated,
+      ...(statOnly ? { statOnly: true } : {}),
     };
   }
 
-  async log(
-    workspaceId: string,
-    input: { path?: string; maxCount?: number },
-  ): Promise<GitLogResult> {
+  async show(workspaceId: string, input: GitShowInput): Promise<GitShowResult> {
+    const { workspace, emptyTree } = await this.prepare(workspaceId);
+    const startLine = integerOption(input.startLine, 1, Number.MAX_SAFE_INTEGER);
+    const maxLines = integerOption(input.maxLines, DEFAULT_SHOW_LINES, MAX_SHOW_LINES);
+    const oid = await this.resolveCommitRef(workspace, emptyTree, input.ref);
+    const gitPath = await this.resolveShowPath(workspace, input.path);
+    const result = await this.runGit(
+      workspace,
+      this.baseArgs(emptyTree, ["show", "--no-ext-diff", "--no-textconv", `${oid}:${gitPath}`]),
+      this.security.maxOutputBytes,
+    );
+
+    if (result.timedOut) throw gitFailed("Git show timed out.");
+    if (result.stdoutTruncated) throw outputTooLarge();
+    if (result.exitCode !== 0) throw gitFailed("Git show failed.");
+
+    if (result.stdout.includes("\0")) {
+      this.logger?.debug("git.show", {
+        workspaceId,
+        path: gitPath,
+        binary: true,
+      });
+      return {
+        workspaceId,
+        ref: oid,
+        path: gitPath,
+        binary: true,
+        truncated: false,
+      };
+    }
+
+    const buffer = Buffer.from(result.stdout, "utf8");
+    const lines = splitLinesWithEndings(result.stdout);
+    const totalLines = lines.length;
+    const startIndex = startLine - 1;
+
+    let selectedContent = "";
+    let selected = 0;
+    let truncated = false;
+
+    if (startIndex < totalLines) {
+      for (let index = startIndex; index < totalLines; index += 1) {
+        if (selected >= maxLines) {
+          truncated = true;
+          break;
+        }
+
+        const line = lines[index];
+        if (line === undefined) break;
+        const candidate = `${selectedContent}${line.text}${line.ending}`;
+        if (Buffer.byteLength(candidate, "utf8") > this.security.maxOutputBytes) {
+          truncated = true;
+          break;
+        }
+        selectedContent = candidate;
+        selected += 1;
+      }
+    }
+
+    const endLine = selected > 0 ? startLine + selected - 1 : startLine - 1;
+
+    this.logger?.debug("git.show", {
+      workspaceId,
+      path: gitPath,
+      binary: false,
+      startLine,
+      endLine,
+      totalLines,
+      size: buffer.length,
+      truncated,
+    });
+
+    return {
+      workspaceId,
+      ref: oid,
+      path: gitPath,
+      binary: false,
+      content: selectedContent,
+      startLine,
+      endLine,
+      totalLines,
+      size: buffer.length,
+      sha256: sha256(buffer),
+      truncated,
+    };
+  }
+
+  async log(workspaceId: string, input: GitLogInput): Promise<GitLogResult> {
     const { workspace, emptyTree } = await this.prepare(workspaceId);
     const maxCount = integerOption(input.maxCount, DEFAULT_LOG_COUNT, MAX_LOG_COUNT);
     const gitPath =
       input.path === undefined ? undefined : await this.resolveGitPath(workspace, input.path);
+    const author = input.author === undefined ? undefined : validateAuthor(input.author);
+    const cursor = input.cursor === undefined ? undefined : parseLogCursor(input.cursor);
 
+    let oid: string;
+    if (input.ref !== undefined) {
+      oid = await this.resolveCommitRef(workspace, emptyTree, input.ref);
+      if (cursor !== undefined && cursor.ref !== oid) throw invalidCursor();
+    } else if (cursor !== undefined) {
+      try {
+        oid = await this.resolveCommitRef(workspace, emptyTree, cursor.ref);
+      } catch {
+        throw invalidCursor();
+      }
+    } else {
+      try {
+        oid = await this.resolveCommitRef(workspace, emptyTree, "HEAD");
+      } catch (error) {
+        // Preserve the original error code when the default ref cannot be
+        // resolved (for example, a repository with no commits yet).
+        if (error instanceof BridgeError && error.code === "INVALID_REF") {
+          throw gitFailed("Git log failed.");
+        }
+        throw error;
+      }
+    }
+
+    const offset = cursor?.offset ?? 0;
     const args = [
       "log",
       "-z",
@@ -334,6 +641,9 @@ export class GitService {
       "--no-textconv",
       `--format=${LOG_FORMAT}`,
       `--max-count=${maxCount}`,
+      ...(offset > 0 ? [`--skip=${offset}`] : []),
+      ...(author === undefined ? [] : ["--fixed-strings", `--author=${author}`]),
+      oid,
       ...(gitPath === undefined ? [] : ["--", gitPath]),
     ];
 
@@ -346,11 +656,19 @@ export class GitService {
     if (result.exitCode !== 0 && !result.stdoutTruncated) throw gitFailed("Git log failed.");
 
     const parsed = parseLog(result.stdout, result.stdoutTruncated);
+    const nextOffset = offset + maxCount;
+    const nextCursor =
+      parsed.commits.length === maxCount && !parsed.truncated && Number.isSafeInteger(nextOffset)
+        ? encodeLogCursor(nextOffset, oid)
+        : undefined;
+
     this.logger?.debug("git.log", {
       workspaceId,
       path: gitPath,
       commits: parsed.commits.length,
       truncated: parsed.truncated,
+      offset,
+      authorFilter: author !== undefined,
     });
 
     return {
@@ -358,6 +676,45 @@ export class GitService {
       ...(gitPath === undefined ? {} : { path: gitPath }),
       commits: parsed.commits,
       truncated: parsed.truncated,
+      ...(nextCursor === undefined ? {} : { nextCursor }),
+    };
+  }
+
+  async branchList(workspaceId: string): Promise<GitBranchListResult> {
+    const { workspace, emptyTree } = await this.prepare(workspaceId);
+    const result = await this.runGit(
+      workspace,
+      this.baseArgs(emptyTree, [
+        "for-each-ref",
+        `--format=${BRANCH_FORMAT}`,
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+      ]),
+      this.security.maxOutputBytes,
+    );
+
+    if (result.timedOut) throw gitFailed("Git branch listing timed out.");
+    if (result.stdoutTruncated) throw outputTooLarge();
+    if (result.exitCode !== 0) throw gitFailed("Git branch listing failed.");
+
+    const parsed = parseBranchList(result.stdout);
+    const branches = parsed.branches.slice(0, MAX_BRANCH_ENTRIES);
+    const tags = parsed.tags.slice(0, Math.max(0, MAX_BRANCH_ENTRIES - branches.length));
+    const truncated = parsed.total > MAX_BRANCH_ENTRIES;
+
+    this.logger?.debug("git.branchList", {
+      workspaceId,
+      branches: branches.length,
+      tags: tags.length,
+      truncated,
+    });
+
+    return {
+      workspaceId,
+      branches,
+      tags,
+      truncated,
     };
   }
 
@@ -489,6 +846,35 @@ export class GitService {
     }
   }
 
+  private async resolveCommitRef(
+    workspace: ResolvedWorkspace,
+    emptyTree: string,
+    ref: string,
+  ): Promise<string> {
+    if (typeof ref !== "string") throw invalidRef();
+    if (ref.length === 0 || ref.length > MAX_REF_LENGTH) throw invalidRef();
+    if (ref.trim() !== ref) throw invalidRef();
+    if (ref.startsWith("-") || ref.includes("..")) throw invalidRef();
+    if (hasControlCharacters(ref)) throw invalidRef();
+
+    // The leading-dash check above prevents option injection. Avoid
+    // `--end-of-options` so older Git versions remain supported.
+    const result = await this.runGit(
+      workspace,
+      this.baseArgs(emptyTree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]),
+      4 * 1024,
+      4 * 1024,
+    );
+
+    if (result.timedOut || result.stdoutTruncated || result.exitCode !== 0) {
+      throw invalidRef();
+    }
+
+    const oid = result.stdout.trim();
+    if (!GIT_OID_PATTERN.test(oid)) throw invalidRef();
+    return oid;
+  }
+
   private async resolveGitPath(workspace: ResolvedWorkspace, inputPath: string): Promise<string> {
     if (typeof inputPath !== "string" || inputPath.trim().length === 0) {
       throw new BridgeError("Path must not be empty.", { code: "INVALID_PATH" });
@@ -498,5 +884,51 @@ export class GitService {
       allowMissing: true,
     });
     return resolved.relative;
+  }
+
+  private async resolveShowPath(workspace: ResolvedWorkspace, inputPath: string): Promise<string> {
+    const relative = await this.resolveGitPath(workspace, inputPath);
+    // `<oid>:<path>` is Git's object-spec syntax, so a colon in any path
+    // segment is ambiguous. Windows also maps colons to alternate data streams.
+    // Reject on every platform instead of relying on platform-specific checks.
+    if (relative.split("/").some((segment) => segment.includes(":"))) {
+      throw new BridgeError("Path segments must not contain ':' for Git show.", {
+        code: "INVALID_PATH",
+      });
+    }
+    return relative;
+  }
+
+  private async resolveDiffPaths(
+    workspace: ResolvedWorkspace,
+    path: string | undefined,
+    paths: readonly string[] | undefined,
+  ): Promise<string[]> {
+    if (paths !== undefined) {
+      if (!Array.isArray(paths) || paths.length > MAX_DIFF_PATHS) {
+        throw invalidArgument(`paths must contain at most ${MAX_DIFF_PATHS} entries.`);
+      }
+    }
+
+    const candidates: string[] = [];
+    if (path !== undefined) candidates.push(path);
+    if (paths !== undefined) {
+      for (const entry of paths) {
+        if (typeof entry !== "string") {
+          throw invalidArgument("Each paths entry must be a string.");
+        }
+        candidates.push(entry);
+      }
+    }
+
+    const resolved: string[] = [];
+    const seen = new Set<string>();
+    for (const candidate of candidates) {
+      const relative = await this.resolveGitPath(workspace, candidate);
+      if (seen.has(relative)) continue;
+      seen.add(relative);
+      resolved.push(relative);
+    }
+    return resolved;
   }
 }

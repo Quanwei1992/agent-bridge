@@ -1,20 +1,29 @@
 # Agent Bridge
 
-Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your local project files and read-only Git information through Secure MCP Tunnel, and delegates coding tasks to a local OpenCode instance.
+Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your local project files, bounded project context, and read-only Git information through Secure MCP Tunnel, and delegates coding tasks to a local OpenCode instance.
 
 > **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.2.0**. Local features are verified; the online Tunnel / ChatGPT path requires your own OpenAI account permissions, and this document does not claim that it "is already connected".
+> Current version: **0.3.0**. Phase 1 adds configuration v5, explicit ChangeSets, workspace status/context, batch reads, Git ref reads, and local one-shot approvals. The online Tunnel / ChatGPT path still requires your own OpenAI account permissions, and this document does not claim that it "is already connected".
 
----
+## 0. What Is New in 0.3.0
 
-## 0. What You Will Set Up
+- **23 MCP tools** (up from 17): adds `workspace_status`, `workspace_context`, `file_read_batch`, `file_apply_changes`, `git_show`, and `git_branch_list`.
+- **Configuration v5**: `allow` / `deny` / `approval` permissions for file write/copy/move/delete, Git stage/commit, Agent plan/build, command profiles, and artifacts. Read permissions (`filesystem.read`, `git.read`, `artifact.read`) are allow/deny only; `command.arbitrary` is always denied. v1–v4 configurations migrate to v5 in memory; loading never rewrites the file.
+- **Explicit ChangeSets**: ordered write/patch/copy/move/delete with dry-run preflight, per-file expected hashes, duplicate/path conflict detection, journal, backups, soft delete to trash, and best-effort rollback/recovery. No recursive directory delete.
+- **Local approvals**: file-backed one-shot approvals with a TTL and parameter hash for direct `file_write`/`file_patch`, ChangeSets, and Agent plan/build. The `agent-bridge approvals` CLI can list, show, approve, and deny them. Approval is not exposed as an MCP tool, and read operations have no approval flow.
+- **Workspace status/context**: live root revalidation and a bounded `AGENTS.md`/README/explicit-file context bundle with optional Git status, agent/task metadata, and cursor pagination.
+- **Bounded batch reads**: up to 50 files per call with per-file errors and a total content budget.
+- **Git read enhancements**: ref-to-ref diffs, cursor-paginated log, `git_show` of a file at a commit, and local/remote/tag ref listing. Git writes remain unimplemented.
+- **Agent plan/build per task**: `agent_run` accepts `mode` and `approvalId`; build requires an explicit `agent.build` policy and may require local approval.
+
+## 1. Architecture at a Glance
 
 ```text
 Your computer
   ├─ Agent Bridge (local MCP service)
   ├─ tunnel-client (started by Agent Bridge)
-  └─ OpenCode (local coding Agent)
+  └─ OpenCode (optional local coding Agent)
           │
           │ outbound HTTPS
           ▼
@@ -24,22 +33,15 @@ OpenAI Secure MCP Tunnel
 ChatGPT (custom MCP server / plugin)
 ```
 
-Once set up, you can use ChatGPT to:
+All tool calls go through the local MCP server. Workspace roots are registered in configuration; tools accept only workspace-relative paths and return no absolute host paths.
 
-- List workspaces registered on this machine
-- Read project files
-- View Git status / diff / log
-- Have OpenCode execute coding tasks (read-only `plan` by default)
+## 2. Preparation
 
----
-
-## 1. Preparation
-
-### 1.1 Local Environment
+### 2.1 Local Environment
 
 - Windows 10/11 (the primary verified platform)
 - Node.js >= 22.12, Bun >= 1.3
-- Git (required for `git_status` / `git_diff` / `git_log`)
+- Git (required for `git_status` / `git_diff` / `git_log` / `git_show` / `git_branch_list`)
 - A local project directory, for example `C:\projects\my-app`
 - OpenCode CLI (optional; required for the Agent)
 
@@ -50,32 +52,16 @@ opencode-cli / opencode on PATH
 %APPDATA%\ai.opencode.desktop\cli\<version>\opencode-cli.exe
 ```
 
-### 1.2 ChatGPT Permissions
+### 2.2 ChatGPT and OpenAI Platform
 
-Custom MCP servers are primarily available to **ChatGPT Business / Enterprise / Edu** and can only be used in **ChatGPT on the web**. Creating and publishing usually require workspace admin/owner rights, or custom MCP permission granted by an administrator.
+Custom MCP servers are primarily available to ChatGPT Business / Enterprise / Edu on the web, and the account needs permission to create MCP servers. Creating a Tunnel and runtime key happens in the OpenAI Platform:
 
-Personal Pro accounts may only be able to use read/fetch-style connections; your actual workspace permissions take precedence.
+- Create/edit Tunnels: Tunnels **Read + Manage**
+- Run `tunnel-client` and select a Tunnel in ChatGPT: Tunnels **Read + Use**
 
-Confirm that:
+Ask your workspace administrator if you do not have those permissions. See [`docs/tunnel-setup.md`](docs/tunnel-setup.md) for the platform flow.
 
-- Your account can **Create plugins with MCPs**
-- Your ChatGPT workspace can use custom MCP servers
-- You have Tunnel permissions for the target Platform organization
-
-### 1.3 OpenAI Platform Permissions
-
-Tunnels and runtime keys are created in the **OpenAI Platform**, not in ChatGPT.
-
-| Action | Required permission |
-| --- | --- |
-| Create/edit Tunnels | Tunnels **Read + Manage** |
-| Run `tunnel-client`, select a Tunnel in ChatGPT | Tunnels **Read + Use** |
-
-If you are not the owner/RBAC administrator of the Platform organization, ask an administrator to grant the permissions.
-
----
-
-## 2. Install Agent Bridge
+## 3. Install
 
 Currently installed from source:
 
@@ -85,11 +71,7 @@ bun install
 bun run link
 ```
 
-`bun run link` does the following:
-
-1. Builds `dist/`
-2. Runs `npm link`
-3. Registers two equivalent commands:
+`bun run link` builds `dist/`, runs `npm link`, and registers two equivalent commands:
 
 ```text
 agb
@@ -103,73 +85,15 @@ agb --version
 agb --help
 ```
 
-If `agb` is not on PATH, check the npm global bin directory:
+If `agb` is not on PATH, check `npm prefix -g` and add the reported global bin directory (usually `%APPDATA%\npm`) to PATH.
 
-```powershell
-npm prefix -g
-```
-
-You usually need to add `%APPDATA%\npm` to PATH.
-
----
-
-## 3. Create a Tunnel and Runtime Key in the OpenAI Platform
-
-### 3.1 Create a Tunnel
-
-Open:
-
-<https://platform.openai.com/settings/organization/tunnels>
-
-1. Select the target Platform organization
-2. Create a Tunnel
-3. Copy the `tunnel_id`, which looks like:
-
-```text
-tunnel_<32 lowercase letters or digits>
-```
-
-This ID is entered later in `agb setup` and in the ChatGPT connector.
-
-### 3.2 Create a Runtime API Key
-
-Open:
-
-<https://platform.openai.com/settings/organization/api-keys>
-
-1. Create a **Restricted API key**
-2. Select the **Tunnels Read + Use** permission
-3. Copy the key; it is entered later in `agb setup`
-
-Notes:
-
-- Do not use `OPENAI_ADMIN_KEY` as the runtime key; it has excessive permissions and is only suitable for creating/managing Tunnels.
-- Do not enter the runtime key in ChatGPT's authentication field.
-- Do not expose the runtime key in this document or in screenshots.
-
-### 3.3 Link the ChatGPT Workspace
-
-The Tunnel must be linked to the target ChatGPT workspace; otherwise ChatGPT cannot see it when creating a connector.
-
-In the Platform Tunnel settings:
-
-- Link the Platform organization that created the Tunnel
-- Link the ChatGPT workspace that will use it
-- If Codex/Responses API will also use it, link the corresponding organization as well
-
-If the Tunnel does not appear in ChatGPT, check this step and the **Tunnels Read + Use** permission first.
-
----
-
-## 4. Initialize Agent Bridge
-
-Run:
+## 4. Setup
 
 ```powershell
 agb setup
 ```
 
-A typical flow:
+Typical interactive flow:
 
 ```text
 Use Secure MCP Tunnel? [y/N] y
@@ -185,40 +109,64 @@ OpenCode model (optional):
 
 Notes:
 
-- **Tunnel ID**: the tunnel_id created in the Platform
-- **Runtime key**: a Restricted API key with Tunnels Read + Use
-- **tunnel-client**: setup always uses the official installation logic; you do not enter a path, and if there is no cache it downloads and verifies SHA-256 automatically
-- **Workspace**: optional; setup does not force adding one, and you can use `agb workspace add` later
-- **OpenCode**: auto-detects the CLI; press Enter at model to use the default model
+- **Tunnel ID / runtime key**: enter the Platform values; the runtime key should be a Restricted API key with Tunnels Read + Use.
+- **tunnel-client**: setup always uses/downloads the official installation logic and verifies SHA-256.
+- **Workspace**: optional; you can add one later.
+- **OpenCode**: auto-detected; press Enter at model to use OpenCode's default model.
+- setup writes configuration **v5**. Existing v1–v4 files are migrated in memory; saving writes v5.
 
-### 4.1 Workspace Presets
+Non-interactive setup is also available:
 
-| preset | File read | File write | Git read | Agent |
-| --- | --- | --- | --- | --- |
-| `readonly` | allow | deny | allow | deny |
-| `review` | allow | deny | allow | allow |
-| `write` | allow | allow | allow | deny |
-| `coding` | allow | allow | allow | allow |
+```powershell
+agb setup --yes --tunnel-id "<tunnel-id>" --runtime-key "<runtime-key>" `
+  --workspace "C:\project" --preset coding
+```
+
+### 4.1 Workspace Presets (v5)
+
+All four presets keep `command.arbitrary=deny`, `command.profiles=deny`, and `git.stage`/`git.commit=deny`.
+
+| preset | FS read | FS write | FS copy | FS move | FS delete | Agent plan | Agent build | Artifact upload |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `readonly` | allow | deny | deny | deny | deny | deny | deny | deny |
+| `review` | allow | deny | deny | deny | deny | allow | deny | deny |
+| `write` | allow | allow | allow | deny | deny | deny | deny | allow |
+| `coding` | allow | allow | allow | approval | approval | allow | approval | approval |
+
+`git.read` and `artifact.read` are `allow` in every preset. `workspace add --write` grants `filesystem.write` **and** `filesystem.copy`; `workspace add --agent` grants only `agent.plan` (not build).
 
 Recommendations:
 
-- Only want ChatGPT to inspect code: `readonly`
-- Let OpenCode perform read-only reviews: `review`
-- Allow remote file writes: `write`
-- Allow file writes + OpenCode: `coding`
+- Only inspect code: `readonly`
+- Let OpenCode review code in plan mode: `review`
+- Allow remote file writes and copies: `write`
+- Allow file writes plus OpenCode plan, with approvals for moves/deletes and build: `coding`
 
-### 4.2 If No Workspace Was Added During setup
+### 4.2 Add a Workspace Later
 
 ```powershell
 agb workspace add "C:\projects\my-app" --preset coding
 agb workspace list
 ```
 
-The workspace path must be an existing directory. To use Git tools, provide the Git repository root, not a subdirectory.
+The workspace path must be an existing directory. To use Git tools, register the Git repository root, not a subdirectory.
 
----
+## 5. Local Approvals
 
-## 5. Start Agent Bridge
+When a workspace policy is `approval`, `file_write`, `file_patch`, `file_apply_changes`, or `agent_run` does not execute. It returns `APPROVAL_REQUIRED` with a pending local approval id and a parameters hash. Direct write/patch approvals bind the exact path/content/hash/edit parameters; a ChangeSet approval binds the whole ordered set and is consumed once. Read operations have no approval flow. Review and resolve locally:
+
+```powershell
+agb approvals list --status pending
+agb approvals show apr_<uuid>
+agb approvals approve apr_<uuid>
+agb approvals deny apr_<uuid>
+```
+
+Then retry the same operation with `approvalId=apr_<uuid>`. The approval is one-shot and is consumed only when the parameters hash matches. The default TTL is 300 seconds; configure `approvals.ttlSeconds` (30–3600) and `approvals.enabled`.
+
+Approvals are stored as plaintext JSON under the Agent Bridge data directory (`<dataDir>/approvals`). They are not encrypted, are not an audit system, and a same-user process — including an unsandboxed Agent — could read or tamper with them. Treat the approval id as a local bearer secret and do not paste it into shared documents.
+
+## 6. Start
 
 ```powershell
 agb start
@@ -227,7 +175,7 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.2.0
+Agent Bridge 0.3.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running
@@ -236,16 +184,7 @@ Agent Bridge 0.2.0
 Press Ctrl+C to stop.
 ```
 
-`agb start` starts both:
-
-- The local MCP service
-- The configured `tunnel-client`
-
-Pressing `Ctrl+C` stops both.
-
-`Tunnel UI` is the local management interface of `tunnel-client`; it binds to loopback only, and the port is assigned randomly by the system on each start. It can show control-plane connection status, logs, and metrics; `Tunnel: running` only means the child process is alive. To see whether the control plane is actually connected, check that UI or `/health/control-plane`.
-
-Local-only use:
+`agb start` starts both the local MCP service and the configured `tunnel-client`. Local-only use:
 
 ```powershell
 agb start --local
@@ -258,239 +197,135 @@ agb status
 agb doctor
 ```
 
-`doctor` checks the configuration, workspaces, ports, tunnel-client, tunnel key, and OpenCode.
+`Tunnel: running` only means the child process is alive; it does not prove the control plane is connected. Check the Tunnel UI or `/health/control-plane` for the control-plane state.
 
----
+At startup the Bridge also runs **ChangeSet recovery** for `<dataDir>/changesets`. Recovery rolls back incomplete journals it can validate and cleans completed transaction backups; failures are logged without paths.
 
-## 6. Create a Custom MCP Server in ChatGPT
+## 7. Create a Custom MCP Server in ChatGPT
 
-Open ChatGPT on the web:
+Open ChatGPT on the web at <https://chatgpt.com/plugins> and follow the current Plugins / Connectors flow:
 
-<https://chatgpt.com/plugins>
+1. Add a custom MCP server.
+2. Select the linked Tunnel, or paste the `tunnel_id`.
+3. For Authentication, select **None** unless your local token flow is configured; `tunnel-client` injects the local token automatically.
+4. Read the risk notice and create/install the plugin.
 
-Current official flow:
-
-1. Open **Plugins**
-2. Click **+**
-3. Select **Add custom MCP server**
-4. Enter a name, for example `Agent Bridge`
-5. For **Connection**, select **Tunnel**
-6. Select the linked Tunnel, or paste the `tunnel_id`
-7. For **Authentication**, select **None**
-   - If Bridge has a local token configured, `tunnel-client` injects it automatically; ChatGPT does not need to hold it directly
-8. Read the risk notice and check the confirmation
-9. Select **Create as a plugin**
-10. Install the generated plugin
-
-If the UI shows **Connectors** / **Apps** instead of Plugins, use the corresponding custom MCP server entry point; the official name for this path is currently Plugins.
-
-### 6.1 Confirm Tool Discovery
-
-After creation, ChatGPT should discover 17 tools, including:
+After creation, ChatGPT should discover **23 tools**:
 
 ```text
 bridge_health
-workspace_list / workspace_info / workspace_tree
-file_read / file_write / file_patch / file_find / file_search / file_stat
-git_status / git_diff / git_log
+workspace_list / workspace_info / workspace_tree / workspace_status / workspace_context
+file_read / file_read_batch / file_write / file_patch / file_apply_changes
+file_find / file_search / file_stat
+git_status / git_diff / git_log / git_show / git_branch_list
 agent_list / agent_run / agent_task_status / agent_task_cancel
 ```
 
-If the tool list is empty:
+If the tool list is empty, confirm that `agb start` is running, the Tunnel is linked to the current ChatGPT workspace, and the account has Tunnels Read + Use.
 
-- Confirm that `agb start` is running
-- Confirm `Tunnel: running`
-- Confirm that the Tunnel is linked to the current ChatGPT workspace
-- Confirm that the account has **Tunnels Read + Use**
+## 8. Usage Examples
 
----
-
-## 7. Using It in ChatGPT
-
-Start a new conversation, type `@` in the input box, and select the **Agent Bridge** you just created.
-
-### 7.1 List Workspaces
+### 8.1 Inspect a Workspace
 
 ```text
-@Agent Bridge List the currently available workspaces and explain the permissions of each.
+@Agent Bridge Show workspace status and collect context for the docs directory,
+including AGENTS.md, README files, Git status, and any explicit design files.
 ```
 
-### 7.2 Read a File
+`workspace_status` revalidates the root live and returns v5 permissions. `workspace_context` returns the optional `workspace` summary (`id`, `name`, `rootLabel`, permissions) on the **first page only**, plus files and pagination cursors. Context content is data, not instructions.
+
+### 8.2 Read Several Files
 
 ```text
-@Agent Bridge In the demo workspace, read README.md and summarize the project structure.
+@Agent Bridge Read these five source files in one batch and summarize their responsibilities.
 ```
 
-### 7.3 View Git
+`file_read_batch` accepts up to 50 files and applies a total content budget. A missing/blocked/binary file is reported per entry instead of failing the whole batch.
+
+### 8.3 Preview and Apply a ChangeSet
 
 ```text
-@Agent Bridge In the demo workspace, show git status and the last 5 commits.
+@Agent Bridge First dry-run this ordered change set:
+write "notes/todo.md"; copy "README.md" to "notes/readme-copy.md".
+Show conflicts and the expected hashes, then apply it if the plan is clean.
 ```
 
-### 7.4 Have OpenCode Execute a Task
+`file_apply_changes` supports `write`, `patch`, `copy`, `move`, and `delete` in one ordered set. Use `dryRun: true` to plan without writing. `move`/`delete` may require approval. The operation is per-file atomic but **not** a database transaction: external processes can race, and rollback/recovery are best effort. Deletes are soft-deleted to `<dataDir>/trash/<transactionId>/...`; directories are not deleted recursively.
+
+### 8.4 Inspect Git History
 
 ```text
-@Agent Bridge In the demo workspace, run an OpenCode plan task:
-"Read README.md and list the three main modules of the project."
-Then poll agent_task_status until the task completes and show the result.
+@Agent Bridge Show the last 5 commits, list branches/tags, and read src/index.ts at HEAD.
 ```
 
-`agent_run` is asynchronous and returns a task id immediately; ChatGPT must continue polling with `agent_task_status`.
+`git_diff` accepts `from`/`to` refs, `statOnly`, and path filters. `git_log` supports a ref, author filter, and cursor pagination. `git_show` reads a file at a resolved commit OID with line range/binary/hash metadata. `git_branch_list` returns branches, remote-tracking refs, and tags without remote URLs.
 
-### 7.5 Modify Files (Caution)
+### 8.5 Run OpenCode
 
-File writes are only allowed when the workspace preset is `write` / `coding`.
-
-OpenCode's `build` mode auto-approves file and shell tools, which is equivalent to local code execution. **Use it only for trusted workspaces**, and do not enable it for untrusted repositories.
-
----
-
-## 8. FAQ
-
-### The Tunnel Does Not Appear in ChatGPT
-
-Check:
-
-1. Whether the Tunnel is linked to the target **ChatGPT workspace**, not just the Platform organization
-2. Whether the current account has **Tunnels Read + Use**
-3. Whether the current ChatGPT account can create custom MCP servers
-4. Whether you are using ChatGPT on the web (mobile is not supported)
-5. Whether `agb start` and `Tunnel: running` are normal
-
-### `agb start` Reports That Port 8765 Is in Use
-
-```powershell
-Get-NetTCPConnection -LocalPort 8765 -State Listen
-```
-
-Stop the process using the port, or change `server.port` in `config.json`.
-
-### Tunnel Status Is `failed`
-
-Check:
-
-- Whether the Tunnel ID is correct
-- Whether the runtime key is valid and has Tunnels Read + Use
-- Whether the network/proxy can reach `api.openai.com:443`
-- Corporate proxy/CA settings
-
-Reinstall/update tunnel-client:
-
-```powershell
-agb tunnel install --force
-```
-
-### Tunnel UI Shows `Ready: startup catalog pending`
-
-The local MCP probe is being sent through a global proxy. Agent Bridge only proxies control-plane traffic; if you run `tunnel-client` manually, use `--control-plane.http-proxy`, not global `--http-proxy` / `TUNNEL_CLIENT_HTTP_PROXY`.
-
-### `/mcp` Returns 401
-
-Bridge has a local token configured, but `tunnel-client` did not send the header. Run `agb start` again so Bridge injects it automatically; do not manually enter the token in ChatGPT.
-
-### `/mcp` Returns 403
-
-Host/Origin mismatch. Keep:
+Plan mode (read-only by default):
 
 ```text
-MCP_SERVER_URL=http://127.0.0.1:8765/mcp
+@Agent Bridge Run an OpenCode plan task to read README.md and list the main modules.
+Poll agent_task_status until it finishes.
 ```
 
-Do not relax `allowedHosts` just to "make the tunnel connect".
+Build mode (local code execution):
 
-### `PERMISSION_DENIED`
-
-The workspace preset does not allow the operation. Use:
-
-```powershell
-agb workspace set <id> --preset review
-# or
-agb workspace set <id> --preset coding
+```text
+@Agent Bridge Run OpenCode in build mode with the coding preset.
 ```
 
-### `AGENT_PROVIDER_ERROR`
-
-The OpenCode model is unavailable, restricted by region, or the provider configuration is faulty. First verify in a local terminal:
-
-```powershell
-opencode run --model <provider/model> "Reply OK"
-```
-
-Then re-enter the model in `agb setup`, or change `agents.opencode.model` in `config.json`.
-
----
+If `agent.build=approval`, the first call returns `APPROVAL_REQUIRED`; approve it locally and retry with the same prompt, mode, and `approvalId`. OpenCode `build` auto-approves its own file and shell tools in non-interactive `run`; Bridge approval authorizes the task, not each individual OpenCode tool.
 
 ## 9. Security and Limitations
 
-### Where the Runtime Key Is Stored
-
-For local single-user convenience, `tunnel.runtimeKey` is stored directly in:
-
-```text
-%APPDATA%\agent-bridge\config.json
-```
-
-It is plaintext. Do not commit it to Git, share it, or put it in public backups. Bridge logs, health output, and MCP responses do not include it.
-
-### Tunnel Data Path
-
-When using Secure MCP Tunnel, the following content passes through OpenAI:
-
-- File contents, search results, Git diffs
-- Written content
-- Agent prompts and model output
-- Tool arguments and errors
-
-When the Agent is enabled, prompts and the content read by OpenCode are also sent to the model provider.
-
-### Capabilities Not Present Today
-
-- Per-operation approval
-- Task persistence / restart recovery
-- Multi-Agent scheduling
-- Agent OS sandbox
-- TLS / multi-user isolation
-
-OpenCode `plan` is read-only by default; `build` auto-approves file and shell tools. Do not treat `build` as a safe mode.
-
----
+- The service binds loopback only and validates Host/Origin; the local token is an optional additional shared secret. There is no TLS or multi-user isolation.
+- Remote MCP input and workspace content are untrusted. Path validation is not an OS sandbox; TOCTOU and hard-link risks remain.
+- ChangeSets are not database transactions; rollback and startup recovery are best effort. If rollback fails, the journal is left for recovery and `ROLLBACK_FAILED` is returned.
+- File deletion is a soft delete to local trash, not secure erasure. The trash may contain sensitive content and is not automatically purged.
+- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature, audit log, or approval UI. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
+- The Agent runs with the current user's permissions and may read files outside the workspace. `plan` restricts OpenCode tools, not OS access. `build` is local code execution.
+- Agent tasks are in-memory and disappear on restart. There is no Session, Command, Artifact, Audit, or task-event API.
+- `git.stage`/`git.commit` and `command.*`/`artifact.*` permissions are reserved configuration fields; no Git write, command, or artifact tools are implemented. `command.arbitrary` is always denied.
+- `git_blame`, `git_worktree_list`, `.gitignore`-driven ignore fidelity, and byte-range/streaming reads are not implemented; `ignoredDirectories` is the only ignore rule.
+- When using the Tunnel, MCP payloads (file contents, context, diffs, ChangeSet plans, written content, Agent prompts/output) pass through OpenAI; the model provider also receives Agent input/output. Do not describe the Tunnel path as "data never leaves the machine".
+- `tunnel.runtimeKey` is stored in plaintext in the local `config.json` for single-user convenience. Do not commit or share it.
 
 ## 10. Verification Status
 
-Verified locally (Windows):
+Verified locally on 2026-12-03 (Windows):
 
-- `bun run check`: 20 test files, 246 tests passed
-- Biome: 81 files passed
+- `bun run typecheck`: passed
+- `bun run lint`: passed, 112 files checked
+- `bun run test`: passed, 33 test files / 354 tests
 - `bun run build`: passed
-- Real OpenCode `plan` task: read a file and returned the result
-- Real OpenCode `build` task: created a file in a temporary workspace
-- `agb tunnel install`: downloaded official `v0.0.22`, SHA-256 verification passed
+- Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
+- `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified
+
+The 23-tool schema JSON is approximately **50.7 KB**, above an earlier 35 KB target; that target is not met and no further module gating exists yet.
 
 Unverified:
 
 - Establishing an online Tunnel with a real tunnel ID / runtime key
-- ChatGPT actually discovering and calling this project's 17 tools
+- ChatGPT actually discovering and calling this project's 23 tools
 - Full macOS / Linux runtime
 - Independent security review
+- A real OpenCode build task through the v0.3.0 approval flow (the approval flow is covered by unit/integration tests with a fake process)
 
 Do not mark online paths that have not actually been executed as "connected".
-
----
 
 ## 11. More Documentation
 
 | Document | Contents |
 | --- | --- |
 | [`docs/tunnel-setup.md`](docs/tunnel-setup.md) | Tunnel details, limits, and troubleshooting |
-| [`docs/configuration.md`](docs/configuration.md) | v4 configuration fields, migration, permissions |
-| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs and error codes for the 17 tools |
-| [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter and task model |
+| [`docs/configuration.md`](docs/configuration.md) | v5 configuration fields, migration, permissions, approvals |
+| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 23 tools |
+| [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter, mode/approval, and task model |
 | [`docs/security.md`](docs/security.md) | Threat model and residual risks |
-| [`docs/architecture.md`](docs/architecture.md) | Architecture and ADRs |
-| [`docs/roadmap.md`](docs/roadmap.md) | Later phases |
-
----
+| [`docs/architecture.md`](docs/architecture.md) | Architecture, ChangeSet flow, and ADRs |
+| [`docs/roadmap.md`](docs/roadmap.md) | Phase 2–4 plans |
 
 ## 12. Developer Appendix
 

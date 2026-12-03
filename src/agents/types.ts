@@ -22,6 +22,8 @@ export interface AgentRunRequest {
   /** Absolute canonical workspace root. Never exposed through MCP. */
   readonly workspaceRoot: string;
   readonly prompt: string;
+  /** Per-run mode; defaults to the adapter's configured mode. */
+  readonly mode?: AgentMode;
   readonly signal: AbortSignal;
   readonly onEvent?: (event: AgentRunEvent) => void;
 }
@@ -52,6 +54,8 @@ export interface AgentTaskSnapshot {
   readonly taskId: string;
   readonly agentId: string;
   readonly workspaceId: string;
+  /** Effective agent mode for this task, when known. */
+  readonly mode?: AgentMode;
   readonly status: AgentTaskStatus;
   readonly createdAt: string;
   readonly startedAt?: string;

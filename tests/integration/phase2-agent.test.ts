@@ -6,6 +6,7 @@ import { type BridgeConfig, parseConfig } from "../../src/config/schema.js";
 import { createBridgeServices } from "../../src/mcp/services.js";
 import { type RunningBridgeServer, startBridgeServer } from "../../src/mcp/transport.js";
 import { createSilentLogger } from "../../src/shared/logger.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const silentLogger = createSilentLogger();
@@ -114,7 +115,7 @@ beforeAll(async () => {
   await writeFile(join(workspaceRoot, "run"), FAKE_RUN, "utf8");
 
   const parsed = parseConfig({
-    version: 4,
+    version: 5,
     agents: {
       opencode: {
         enabled: true,
@@ -130,20 +131,12 @@ beforeAll(async () => {
       {
         id: "agent",
         path: workspaceRoot,
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "allow" },
-        },
+        permissions: workspacePermissions({ agent: { plan: "allow" } }),
       },
       {
         id: "locked",
         path: lockedRoot,
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: "deny" },
-        },
+        permissions: workspacePermissions(),
       },
     ],
   });
@@ -198,7 +191,7 @@ describe("Phase 2 OpenCode agent tools", () => {
     expect(finished).not.toHaveProperty("prompt");
   });
 
-  it("denies a workspace without agent.run", async () => {
+  it("denies a workspace without agent.plan", async () => {
     expectToolError(
       await call("agent_run", { workspaceId: "locked", prompt: "hello" }),
       "PERMISSION_DENIED",

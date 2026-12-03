@@ -20,9 +20,18 @@ function clonePermissions(permissions: WorkspacePermissions): WorkspacePermissio
     filesystem: {
       read: permissions.filesystem.read,
       write: permissions.filesystem.write,
+      copy: permissions.filesystem.copy,
+      move: permissions.filesystem.move,
+      delete: permissions.filesystem.delete,
     },
-    git: { read: permissions.git.read },
-    agent: { run: permissions.agent.run },
+    git: {
+      read: permissions.git.read,
+      stage: permissions.git.stage,
+      commit: permissions.git.commit,
+    },
+    agent: { plan: permissions.agent.plan, build: permissions.agent.build },
+    command: { profiles: permissions.command.profiles, arbitrary: permissions.command.arbitrary },
+    artifact: { read: permissions.artifact.read, upload: permissions.artifact.upload },
   };
 }
 

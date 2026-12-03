@@ -10,6 +10,7 @@ import {
 } from "../../src/config/schema.js";
 import { WorkspaceManager } from "../../src/core/workspace/index.js";
 import { FileService } from "../../src/services/filesystem/file-service.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const tempDirectories: string[] = [];
@@ -35,18 +36,17 @@ async function makeFixture(
 
   const security: SecurityConfig = { ...createDefaultConfig().security, ...options.security };
   const config: BridgeConfig = parseConfig({
-    version: 4,
+    version: 5,
     workspaces: [
       {
         id: "test",
         path: root,
-        permissions: {
+        permissions: workspacePermissions({
           filesystem: {
             read: options.read === false ? "deny" : "allow",
             write: options.write === true ? "allow" : "deny",
           },
-          git: { read: "allow" },
-        },
+        }),
       },
     ],
     security,

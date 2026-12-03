@@ -107,13 +107,14 @@ export class OpenCodeAdapter implements AgentAdapter {
     }
 
     const startedAt = Date.now();
+    const mode = request.mode ?? this.config.mode;
     const args = [
       "run",
       "--standalone",
       "--format",
       "json",
       "--agent",
-      this.config.mode,
+      mode,
       "--archived",
       "--title",
       "agent-bridge task",

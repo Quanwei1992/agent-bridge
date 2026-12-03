@@ -1,10 +1,12 @@
-# Configuration (Phase 2 / v4)
+# Configuration (v0.3.0 / v5)
 
-The current configuration is a strictly validated JSON file with version `version: 4`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, and `logging`. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid Agent configuration, and similar issues all cause loading to fail.
+The current configuration is a strictly validated JSON file with `version: 5`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
-`version: 1` / `2` / `3` files can still be loaded: the loader migrates them to v4 in memory, but a plain read does not rewrite the file on disk. `init`, `setup`, the first-run `start` wizard, and `workspace add/remove` write v4 when saving.
+`version: 1` / `2` / `3` / `4` files can still be loaded: the loader migrates them to v5 **in memory**, but a plain read does not rewrite the file on disk. `init`, `setup`, the first-run `start` wizard, and `workspace add/remove` write v5 when saving.
 
 **Local convenience mode**: `tunnel.runtimeKey` is stored directly in plaintext in `config.json`, suitable for single-user local use. Do not commit or share this file; Bridge logs, health output, and MCP responses do not contain the key.
+
+**Local approvals**: approval records are plaintext JSON under `<dataDir>/approvals`. They are not encrypted and a same-user process could read or tamper with them. The approval id is a local bearer secret and must not be logged or shared.
 
 ## 1. Configuration File Location
 
@@ -16,22 +18,25 @@ The current configuration is a strictly validated JSON file with version `versio
 
 On Windows, if `%APPDATA%` is unset, it falls back to `~/AppData/Roaming/agent-bridge`.
 
-Use `AGENT_BRIDGE_HOME` to override the data directory (not the configuration file itself):
+Use `AGENT_BRIDGE_HOME` to override the data directory (the directory containing the configuration file, approvals, change journals, and trash):
 
 ```powershell
 $env:AGENT_BRIDGE_HOME = "$env:TEMP\agent-bridge-demo"
 # Config path: $env:TEMP\agent-bridge-demo\config.json
+# Approvals:   $env:TEMP\agent-bridge-demo\approvals
+# ChangeSets:  $env:TEMP\agent-bridge-demo\changesets
+# Trash:       $env:TEMP\agent-bridge-demo\trash
 ```
 
-`AGENT_BRIDGE_HOME` is trimmed; a relative path technically works, but an absolute path is recommended to avoid resolving to different locations from different working directories. This variable affects config/data directory resolution for `init`, `start`, `status`, and `doctor`, as well as where `workspace` commands read/save configuration.
+`AGENT_BRIDGE_HOME` is trimmed; a relative path technically works, but an absolute path is recommended to avoid resolving to different locations from different working directories. This variable affects config/data directory resolution for `init`, `start`, `status`, `doctor`, and the approval/workspace commands.
 
 ## 2. Complete Configuration Example
 
-`bun src/index.ts init` generates a default v4 configuration. A simpler approach is usually to run `bun src/index.ts setup` or `bun src/index.ts start` and let the first-run wizard write it. The example below additionally registers a writable workspace that allows the Agent:
+`bun src/index.ts init` generates a default v5 configuration. A simpler approach is usually to run `bun src/index.ts setup` or `bun src/index.ts start` and let the first-run wizard write it. The example below registers a `coding`-like workspace and enables the Agent:
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "server": {
     "host": "127.0.0.1",
     "port": 8765,
@@ -63,9 +68,30 @@ $env:AGENT_BRIDGE_HOME = "$env:TEMP\agent-bridge-demo"
       "name": "Example Project",
       "path": "C:/path/to/project",
       "permissions": {
-        "filesystem": { "read": "allow", "write": "allow" },
-        "git": { "read": "allow" },
-        "agent": { "run": "allow" }
+        "filesystem": {
+          "read": "allow",
+          "write": "allow",
+          "copy": "allow",
+          "move": "approval",
+          "delete": "approval"
+        },
+        "git": {
+          "read": "allow",
+          "stage": "deny",
+          "commit": "deny"
+        },
+        "agent": {
+          "plan": "allow",
+          "build": "approval"
+        },
+        "command": {
+          "profiles": "deny",
+          "arbitrary": "deny"
+        },
+        "artifact": {
+          "read": "allow",
+          "upload": "approval"
+        }
       }
     }
   ],
@@ -89,7 +115,14 @@ $env:AGENT_BRIDGE_HOME = "$env:TEMP\agent-bridge-demo"
     "maxFileBytes": 1048576,
     "maxOutputBytes": 262144,
     "maxSearchResults": 100,
-    "maxTreeEntries": 500
+    "maxTreeEntries": 500,
+    "maxBatchChanges": 50,
+    "maxBatchBytes": 4194304,
+    "maxContextBytes": 65536
+  },
+  "approvals": {
+    "enabled": true,
+    "ttlSeconds": 300
   },
   "logging": {
     "level": "info"
@@ -97,15 +130,15 @@ $env:AGENT_BRIDGE_HOME = "$env:TEMP\agent-bridge-demo"
 }
 ```
 
-Do not add comments to the JSON; the loader does not accept them. Field names are case-sensitive. Except for `version`, `server`, `tunnel`, `agents`, `workspaces`, `security`, and `logging` may all be omitted, and the schema fills in defaults; `version` must be present and equal to `4`.
+Do not add comments to the JSON; the loader does not accept them. Field names are case-sensitive. Except for `version`, the top-level sections may be omitted and the schema fills in defaults; `version` must be present and equal to `5`.
 
 ## 3. Field Semantics
 
 ### `version`
 
-- Type: `4` (current version).
-- Required. The loader also accepts `1` / `2` / `3` and migrates them to v4 in memory; other values, missing values, and the string `"4"` are rejected.
-- Saving always writes `4`; do not silently accept unknown structures.
+- Type: `5` (current version).
+- Required. The loader also accepts `1` / `2` / `3` / `4` and migrates them to v5 in memory; other values, missing values, and the string `"5"` are rejected.
+- Saving always writes `5`; do not silently accept unknown structures.
 
 ### `server`
 
@@ -132,39 +165,92 @@ The default list covers the default bind address. Do not add public domains to "
 | `id` | string | Yes | Must match `^[a-z0-9][a-z0-9_-]{0,63}$`: lowercase letters, digits, `-`, `_`; the first character cannot be `-`/`_`; maximum 64. Duplicate ids are rejected by the schema. |
 | `name` | string | No | Display name, trimmed, 1–100 characters. When omitted, the path basename is used; when the basename is empty, the id is used. |
 | `path` | string | Yes | Trimmed, 1–4096 characters, no NUL. **Must be an absolute path to be usable by the workspace manager**; manually writing a relative path loads successfully but the workspace is shown as unavailable (`path is not absolute`). |
-| `permissions` | object | No | Permission object; when omitted, defaults are `filesystem.read=allow`, `filesystem.write=deny`, `git.read=allow`, `agent.run=deny`. |
+| `permissions` | object | No | v5 permission object; when omitted, all defaults below apply. |
 
 #### Workspace Paths
 
 - `workspace add` canonicalizes the path via `realpath`, rejecting files, missing paths, filesystem roots, and duplicate canonical paths.
 - Manual configuration is not canonicalized automatically; `WorkspaceManager` runs `realpath` at construction. If the path is not absolute, does not exist, is not a directory, or is a filesystem root, the workspace is marked unavailable instead of failing the entire service startup.
 - The same canonical path can only be registered once in the CLI; the schema itself only rejects duplicate ids, not duplicate paths. Manual configuration can contain duplicate paths (with different ids), but this is not recommended.
-- MCP `workspace_list` / `workspace_info` return only basename labels and no absolute paths; the local CLI `workspace list` prints paths for user confirmation.
+- MCP `workspace_list` / `workspace_info` / `workspace_status` / `workspace_context` return only basename labels and no absolute paths; the local CLI `workspace list` prints paths for user confirmation.
 
-#### `permissions`
+#### `permissions` (v5)
 
 ```json
 {
   "filesystem": {
     "read": "allow",
-    "write": "deny"
+    "write": "deny",
+    "copy": "deny",
+    "move": "deny",
+    "delete": "deny"
   },
   "git": {
-    "read": "allow"
+    "read": "allow",
+    "stage": "deny",
+    "commit": "deny"
   },
   "agent": {
-    "run": "deny"
+    "plan": "deny",
+    "build": "deny"
+  },
+  "command": {
+    "profiles": "deny",
+    "arbitrary": "deny"
+  },
+  "artifact": {
+    "read": "allow",
+    "upload": "deny"
   }
 }
 ```
 
-- Each permission value can only be `allow` or `deny`.
-- Defaults: read `allow`, write `deny`, Git read `allow`, Agent `deny`.
+Every permission value is one of:
+
+| Value | Meaning |
+| --- | --- |
+| `allow` | Execute immediately (subject to path safety, hashes, size limits, and other controls). |
+| `deny` | Reject with `PERMISSION_DENIED`. |
+| `approval` | Do not execute. Create a pending local approval and return `APPROVAL_REQUIRED`; retry with `approvalId` after local approval. |
+
+Read permissions are **allow/deny only**:
+
+- `filesystem.read`, `git.read`, and `artifact.read` do **not** support `approval`; the schema rejects it.
+- There is no "read once with approval" flow. Use the workspace `deny` policy to block reads entirely.
+- `command.arbitrary` must always be `deny`; `allow` and `approval` are rejected.
+
+`approval` is supported for `filesystem.write`, `filesystem.copy`, `filesystem.move`, `filesystem.delete`, `git.stage`, `git.commit`, `agent.plan`, `agent.build`, `command.profiles`, and `artifact.upload` (the Git/command/artifact fields are reserved until a later phase).
+
+Direct `file_write` and `file_patch` honor `filesystem.write=approval`: they accept `approvalId`, return `APPROVAL_REQUIRED` with `{ approvalId, paramsHash }` when no approval is supplied, and consume a one-shot approval bound to the exact path/content/hash/edit parameters. `file_apply_changes` checks write/copy/move/delete per change and consumes one approval for the whole ChangeSet; internally it marks the set authorized so the nested single-file write/patch does not double-consume.
+
+Defaults and current enforcement:
+
+| Category.action | Default | Enforced by |
+| --- | --- | --- |
+| `filesystem.read` | `allow` | File read/tree/find/search/stat, batch read, context, status. **Allow/deny only.** |
+| `filesystem.write` | `deny` | `file_write`, `file_patch`, ChangeSet write/patch. May use `approval`. |
+| `filesystem.copy` | `deny` | ChangeSet copy. May use `approval`. |
+| `filesystem.move` | `deny` | ChangeSet move. May use `approval`. |
+| `filesystem.delete` | `deny` | ChangeSet delete. May use `approval`. |
+| `git.read` | `allow` | `git_status`, `git_diff`, `git_log`, `git_show`, `git_branch_list`. **Allow/deny only.** |
+| `git.stage` | `deny` | **Reserved. No Git stage/write tool exists.** May use `approval` for a future phase. |
+| `git.commit` | `deny` | **Reserved. No Git commit/write tool exists.** May use `approval` for a future phase. |
+| `agent.plan` | `deny` | `agent_run` with plan mode (default mode). May use `approval`. |
+| `agent.build` | `deny` | `agent_run` with build mode. May use `approval`. |
+| `command.profiles` | `deny` | **Reserved. No command tools exist.** May use `approval` for a future phase. |
+| `command.arbitrary` | `deny` | **Must always be `deny`; `allow`/`approval` is rejected by the schema.** |
+| `artifact.read` | `allow` | **Reserved. No artifact tools exist.** **Allow/deny only.** |
+| `artifact.upload` | `deny` | **Reserved. No artifact tools exist.** May use `approval` for a future phase. |
+
+Notes:
+
 - `workspace add --preset readonly|review|write|coding` is the recommended approach; `workspace set <id> --preset ...` can modify an existing workspace.
-- `workspace add --write` sets that workspace's `filesystem.write` to `allow`; `workspace add --agent` sets `agent.run` to `allow`. They are independent and cannot be combined with `--preset`.
-- There is **no** `approval` permission; writing `"approval"` is rejected by the schema. `git.write` is not a supported permission and is not in the schema; Git writes are always denied.
-- Permissions only determine whether a tool is allowed to execute; they do not change path safety, blocked paths, size limits, Git read-only hardening, or the Agent's OS permissions.
-- `agent.run` is a workspace-level switch, not per-operation approval; in `build` mode OpenCode may still execute arbitrary local commands.
+- `workspace add --write` grants `filesystem.write=allow` **and** `filesystem.copy=allow`; move/delete stay `deny`.
+- `workspace add --agent` grants `agent.plan=allow` only; build stays `deny`. It does not enable `agents.opencode.enabled` or change the configured mode.
+- `--preset` cannot be combined with `--write` or `--agent`.
+- Permissions only determine whether an operation may execute; they do not change path safety, blocked paths, size limits, Git read-only hardening, ChangeSet recovery limits, or the Agent's OS permissions.
+- `command.*` and `artifact.*` are configuration placeholders for later phases. Do not assume a tool exists because a permission field exists.
+- `agent.build=approval` authorizes the Agent task, not each OpenCode tool. OpenCode build still auto-approves its own file/shell tools.
 
 ### `agents`
 
@@ -175,7 +261,7 @@ The default list covers the default bind address. Do not add public domains to "
 | `enabled` | boolean | `false` | Only when enabled is a runnable adapter instantiated. |
 | `command` | string | `opencode` | 1–4096 characters, no NUL. Must be an executable; on Windows do not point at an npm `.cmd` shim. |
 | `model` | string | `""` | 0–200 characters, no NUL. When empty, OpenCode's own default model is used; the format is determined by OpenCode, for example `provider/model`. |
-| `mode` | `"plan" \| "build"` | `"plan"` | `plan` is read-only; `build` is equivalent to allowing OpenCode to modify files and execute shell commands. |
+| `mode` | `"plan" \| "build"` | `"plan"` | Default mode for `agent_run`; a task may override it with `mode`. `plan` is read-only; `build` is local code execution. |
 | `timeoutMs` | integer | `600000` | 10,000–1,800,000 milliseconds. The process tree is terminated after timeout. |
 | `maxOutputBytes` | integer | `1048576` | 1,024–4,194,304 bytes; final text limit. |
 | `maxConcurrent` | integer | `1` | 1–4; the current TaskManager's global limit on running tasks. |
@@ -184,10 +270,40 @@ Key behavior:
 
 - `mode: "plan"` runs with OpenCode `--agent plan`; it has been verified with `opencode-cli 2.4.4` that it does not write files, but it is **not an OS sandbox** and may still read files outside the workspace.
 - `mode: "build"` runs with `--agent build`; non-interactive `run` auto-approves OpenCode's file and shell tools (directly verified with 2.4.4), so it must only be enabled for trusted workspaces.
+- `agent_run` may pass `mode: "plan" | "build"` per task. The TaskManager checks `agent.plan` or `agent.build`; when the policy is `approval`, a local approval is required.
 - `--auto` is not passed; but `build` itself already auto-approves tools in non-interactive mode.
 - The child process inherits the environment needed by the model provider, but removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual variable name specified by `server.authTokenEnv`.
-- Each workspace must also have `permissions.agent.run = "allow"`; otherwise `agent_run` returns `PERMISSION_DENIED`.
+- Each workspace must also allow the selected mode; otherwise `agent_run` returns `PERMISSION_DENIED` or `APPROVAL_REQUIRED`.
 - `agents` is read when Bridge starts; changes require restarting Bridge. OpenCode's own configuration may hot-reload, but Bridge does not re-read `agents`.
+- There is no Bridge Session persistence; each task is a standalone OpenCode run, and task state is in memory.
+
+### `approvals`
+
+| Field | Type | Default | Constraint/Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | When `false`, approval-required ChangeSet operations fail with `APPROVAL_DISABLED`; direct `file_write`/`file_patch` and Agent approval requests fail with `APPROVAL_REQUIRED` because local approvals are unavailable. |
+| `ttlSeconds` | integer | `300` | 30–3600 seconds. Pending/approved records expire after this TTL; expired records cannot be approved or consumed. |
+
+Approval records are stored under `<dataDir>/approvals`, one JSON file per request named `apr_<uuid>.json`. The directory is `0700` and files are `0600` best effort. The store is **not encrypted** and same-user processes can read or tamper with it.
+
+Approval statuses are `pending`, `approved`, `denied`, `expired`, and `used`. Consumption is one-shot and requires the exact `paramsHash`.
+
+- Direct `file_write` approval binds path, content, `expectedHash` (if any), and `createParents`.
+- Direct `file_patch` approval binds path, `expectedHash`, and the ordered edits.
+- `file_apply_changes` approval binds the canonical ordered ChangeSet (one approval for the whole set); nested single-file operations do not consume a second approval.
+- Agent approval binds workspace/agent/mode/prompt.
+- `agent.plan`/`agent.build`, file write/copy/move/delete, and the reserved Git stage/commit and command/artifact fields may use approval; read permissions do not.
+
+The approval id is a bearer secret and should not be logged or shared.
+
+CLI:
+
+```powershell
+agent-bridge approvals list [--status pending|approved|denied|expired|used]
+agent-bridge approvals show <apr_id>
+agent-bridge approvals approve <apr_id>
+agent-bridge approvals deny <apr_id>
+```
 
 ### `security`
 
@@ -204,7 +320,10 @@ Key behavior:
   "maxFileBytes": 1048576,
   "maxOutputBytes": 262144,
   "maxSearchResults": 100,
-  "maxTreeEntries": 500
+  "maxTreeEntries": 500,
+  "maxBatchChanges": 50,
+  "maxBatchBytes": 4194304,
+  "maxContextBytes": 65536
 }
 ```
 
@@ -217,6 +336,9 @@ Key behavior:
 | `maxOutputBytes` | integer | `262144` (256 KiB) | 1024–1,048,576 (1 KiB–1 MiB). |
 | `maxSearchResults` | integer | `100` | 1–500; the default for `file_find` / `file_search`; each tool has its own additional limit. |
 | `maxTreeEntries` | integer | `500` | 1–2000; the default limit for `workspace_tree`. |
+| `maxBatchChanges` | integer | `50` | 1–200; maximum changes in one `file_apply_changes`. |
+| `maxBatchBytes` | integer | `4194304` (4 MiB) | 1024–16,777,216 (1 KiB–16 MiB); total non-delete content bytes in one ChangeSet. |
+| `maxContextBytes` | integer | `65536` (64 KiB) | 1024–1,048,576 (1 KiB–1 MiB); default content budget for one `workspace_context` page. |
 
 `blockedPaths` and `.git` behavior:
 
@@ -224,9 +346,9 @@ Key behavior:
 - By default `.env`, `.env.*`, `**/*.pem`, and `**/*.key` are blocked; `.git` exists as a default pattern, but **`.git` is always blocked**, even if you change `blockedPaths` to `[]`.
 - `.gitignore` is not blocked by default (it is not a `.git` component).
 - On Windows matching is case-insensitive; on other platforms it is case-sensitive.
-- `blockedPaths` is checked before workspace path resolution; `workspace_tree` / `file_find` / `file_search` skip matches and do not return them.
+- `blockedPaths` is checked before workspace path resolution; `workspace_tree` / `file_find` / `file_search` skip matches and do not return them. `workspace_context` reports blocked explicit/instruction candidates as per-file errors or skips missing implicit files.
 
-`ignoredDirectories` applies to traversal-style tools (`workspace_tree`, `file_find`, `file_search`): directories whose names match are not recursed into and do not appear in results. `.git` is always ignored.
+`ignoredDirectories` applies to traversal-style tools (`workspace_tree`, `file_find`, `file_search`): directories whose names match are not recursed into and do not appear in results. `.git` is always ignored. `workspace_context` does not traverse directories, so it does not use this list for discovery; FileService still enforces blocked paths.
 
 ### `tunnel`
 
@@ -249,28 +371,50 @@ Health states: `disabled` when `tunnel.enabled=false`; starting/running/abnormal
 | --- | --- | --- | --- |
 | `level` | `"debug" \| "info" \| "warn" \| "error"` | `info` | Log level. Logs are written to stderr as JSON lines. |
 
-Logs do not record request bodies, request headers, tokens, or runtime keys; sensitive field names are redacted. `debug` should not be interpreted as "sensitive content may be logged".
+Logs do not record request bodies, request headers, tokens, runtime keys, approval ids, prompts, or file content; sensitive field names are redacted. `debug` should not be interpreted as "sensitive content may be logged".
 
-## 4. Migration (v1/v2/v3 → v4)
+## 4. Migration (v1/v2/v3/v4 → v5)
+
+Version history:
 
 - v1: `server`, `tunnel`, `logging`
 - v2: adds `workspaces`, `security`
 - v3: adds `agents`, `agent.run`
 - v4: `tunnel.runtimeKey`, `tunnel.command`; removes `runtimeKeyEnv`
+- v5: granular `allow`/`deny`/`approval` permissions, `approvals`, `maxBatchChanges`, `maxBatchBytes`, `maxContextBytes`
+
+v4 → v5 workspace migration:
+
+- `filesystem.read` and `filesystem.write` are preserved.
+- `filesystem.copy`, `filesystem.move`, and `filesystem.delete` default to `deny`.
+- `git.read` is preserved; `git.stage` and `git.commit` default to `deny`.
+- `agent.run=deny` → `agent.plan=deny`, `agent.build=deny`.
+- `agent.run=allow` + configured `mode=plan` → `agent.plan=allow`, `agent.build=deny`.
+- `agent.run=allow` + configured `mode=build` → `agent.plan=allow`, `agent.build=approval`.
+- `command.profiles`/`command.arbitrary` default to `deny`; `artifact.read` defaults to `allow`; `artifact.upload` defaults to `deny`.
+- `approvals` defaults to `{ "enabled": true, "ttlSeconds": 300 }`.
+
+v1/v2/v3:
+
+- v1 keeps `server`/`tunnel`/`logging`; adds default `agents`, empty `workspaces`, default `security`, and default `approvals`.
+- v2 keeps workspaces/security; adds default `agents` (plan mode) and applies the v4→v5 workspace mapping with `agent.run=deny`.
+- v3 keeps `agents` and applies the mode-aware mapping (`agent.run` + `mode=build` → `agent.build=approval`).
+- v2/v3 `runtimeKeyEnv` is discarded; `runtimeKey` becomes empty and `command` defaults to `tunnel-client`. The key value cannot be recovered and must be re-entered.
 
 Loading logic:
 
 1. Read `config.json` and parse the JSON.
-2. Validate v1/v2/v3 against the corresponding strict schema.
-3. Build v4 in memory: keep existing fields; v1/v2 add default `agents` and `agent.run=deny`; v3 discards `runtimeKeyEnv`, sets `runtimeKey` empty, and defaults `command` to `tunnel-client`.
-4. **Do not automatically write back to disk**; a plain `load` does not modify the old file.
-5. `setup` / the first-run `start` wizard / `init --force` / any `saveConfig` writes v4.
+2. Validate the matching strict version schema.
+3. Build v5 in memory.
+4. **Do not automatically write back to disk**; a plain load does not modify the old file.
+5. `setup` / the first-run `start` wizard / `init --force` / any `saveConfig` writes v5.
 
 Migration limitations:
 
 - An old v3 configuration cannot recover the key value from `runtimeKeyEnv`; after migration, the first `setup` or `start` requires re-entering the runtime key.
 - Migration does not automatically enable the Agent or Tunnel.
 - v1 has no workspaces; after migration you need to run `workspace add` again.
+- v5-only fields (for example `filesystem.copy`, `agent.plan`, `approvals`, `maxBatchChanges`) are rejected inside a v4 file; they must not silently be accepted by the v4 schema.
 - The old configuration's `server.host` must still be loopback only.
 - A corrupted configuration or one with unknown fields fails to load; no guesswork repair is performed.
 
@@ -281,8 +425,9 @@ Every object is `.strict()`, so the following all fail:
 - Extra top-level fields, for example `"unexpected": true`
 - Typos under `server`, for example `"allowedHost"` or `"token"`
 - Extra fields in a `workspaces` item, for example `"permissions": { "extra": true }`
+- Extra fields under `approvals`, for example `"storePath"`
 - Missing `version`
-- `version: 5`, `version: "4"`, `version: null`
+- `version: 6`, `version: "5"`, `version: null`
 - `server.host` set to `0.0.0.0`, `192.168.x.x`, `example.com`, or `::`
 - `allowedHosts: ["*"]`, `["http://localhost"]`, `[]`
 - `authTokenEnv: "MY TOKEN"` or putting a real token in that field
@@ -290,12 +435,13 @@ Every object is `.strict()`, so the following all fail:
 - `tunnel.runtimeKey` containing NUL; `tunnel.command` empty or containing NUL
 - Duplicate `workspaces[].id`
 - `workspaces[].id` containing uppercase/spaces/an invalid first character
-- `permissions.filesystem.read: "approval"` or `permissions.agent.run: "approval"`
+- A permission value outside `allow` / `deny` / `approval`; `filesystem.read`/`git.read`/`artifact.read` set to `approval`; `command.arbitrary` set to `allow` or `approval`
 - `agents.opencode.command` empty or containing NUL; `mode` not `plan` / `build`; timeout/output/concurrency out of range
 - `security.allowOutsideWorkspace: true`
 - `blockedPaths` containing an absolute path, `..`, a `!` prefix, or NUL
 - `ignoredDirectories` containing `/`, `\`, `.`, or `..`
-- Size/count limits out of range
+- `maxBatchChanges` outside 1–200; `maxBatchBytes` outside 1 KiB–16 MiB; `maxContextBytes` outside 1 KiB–1 MiB
+- `approvals.ttlSeconds` outside 30–3600
 
 Errors are printed as `ConfigError`. For example:
 
@@ -313,7 +459,7 @@ JSON syntax errors are reported as `not valid JSON`.
 
 ## 6. Environment Variable Overrides
 
-Load order: read and validate `config.json` → (migrate in memory for v1/v2/v3) → apply environment variable overrides → **validate fully again**.
+Load order: read and validate `config.json` → (migrate in memory for v1/v2/v3/v4) → apply environment variable overrides → **validate fully again**.
 
 | Environment variable | Effect | Constraint |
 | --- | --- | --- |
@@ -335,20 +481,24 @@ bun src/index.ts start
 
 When running `status`/`doctor` in another terminal, set the same `AGENT_BRIDGE_HOME` and port overrides; otherwise they query the default port/configuration.
 
-Environment variables only override the three items above; `allowedHosts`, `authTokenEnv`, `tunnel.*`, `agents.*`, `workspaces`, and `security` cannot be overridden via environment variables. `tunnel.runtimeKey` is stored directly in the configuration, so no tunnel environment variables are needed.
+Environment variables only override the three items above; `allowedHosts`, `authTokenEnv`, `tunnel.*`, `agents.*`, `workspaces`, `security`, and `approvals` cannot be overridden via environment variables. `tunnel.runtimeKey` is stored directly in the configuration, so no tunnel environment variables are needed.
 
-**Note**: `workspace add/list/remove` use `loadConfigFile` and do not apply `AGENT_BRIDGE_HOST` / `AGENT_BRIDGE_PORT` / `AGENT_BRIDGE_LOG_LEVEL` overrides, nor do they write those override values into the configuration. This avoids writing temporary ports/hosts into persistent configuration.
+**Note**: `workspace` and `approvals` commands use `loadConfigFile` and do not apply `AGENT_BRIDGE_HOST` / `AGENT_BRIDGE_PORT` / `AGENT_BRIDGE_LOG_LEVEL` overrides, nor do they write those override values into the configuration.
 
-## 7. Workspace CLI
+## 7. Workspace and Approval CLI
 
 ```powershell
 bun src/index.ts setup
 bun src/index.ts start [--local]
 bun src/index.ts tunnel install [--release <tag>] [--force]
-bun src/index.ts workspace add <path> [--preset readonly|review|write|coding] [--id <id>] [--name <name>]
+bun src/index.ts workspace add <path> [--preset readonly|review|write|coding] [--id <id>] [--name <name>] [--write] [--agent]
 bun src/index.ts workspace set <id> --preset <preset>
 bun src/index.ts workspace list
 bun src/index.ts workspace remove <id>
+bun src/index.ts approvals list [--status <status>]
+bun src/index.ts approvals show <id>
+bun src/index.ts approvals approve <id>
+bun src/index.ts approvals deny <id>
 ```
 
 `setup`:
@@ -356,52 +506,60 @@ bun src/index.ts workspace remove <id>
 - First-run wizard: tunnel ID, runtime key, OpenCode; setup always uses/downloads the official `tunnel-client` and does not probe existing installation paths. The OpenCode path is detected automatically and only asked for if not found.
 - Workspaces are optional: the wizard asks `Add a workspace now?`, defaulting to no; use `workspace add` afterwards.
 - Non-interactive is also possible: `--yes --tunnel-id ... --runtime-key ... [--workspace ... --preset ...]`.
-- Creates v4 if the configuration does not exist; if it exists, preserves unrelated fields and saves atomically.
+- Creates v5 if the configuration does not exist; if it exists, preserves unrelated fields and saves atomically.
 
 `start`:
 
 - When `tunnel.enabled=true`, starts Bridge + `tunnel-client`; `Ctrl+C` stops both.
 - `--local` starts only Bridge.
 - If the configuration is missing and the process is a TTY, automatically enters the `setup` wizard.
+- Runs ChangeSet startup recovery before accepting requests.
 
 `workspace add`:
 
 - `<path>` must be an existing directory; it is canonicalized to an absolute path.
 - `--preset` is recommended: `readonly`, `review`, `write`, `coding`.
 - `--preset` cannot be combined with `--write` / `--agent`.
-- `--write`: sets `filesystem.write` to `allow`.
-- `--agent`: sets `agent.run` to `allow`; it does not automatically enable `agents.opencode.enabled` or change `mode`.
-- Default permissions: `filesystem.read=allow`, `filesystem.write=deny`, `git.read=allow`, `agent.run=deny`.
+- `--write`: sets `filesystem.write=allow` and `filesystem.copy=allow`; move/delete stay `deny`.
+- `--agent`: sets `agent.plan=allow`; build stays `deny`; it does not automatically enable `agents.opencode.enabled` or change `mode`.
+- Default permissions: `filesystem.read=allow`, all other filesystem actions deny, `git.read=allow`, `git.stage/commit=deny`, `agent.plan/build=deny`, `command.*=deny`, `artifact.read=allow`, `artifact.upload=deny`.
 - Preset mapping:
 
-| preset | filesystem.read | filesystem.write | git.read | agent.run |
-| --- | --- | --- | --- | --- |
-| `readonly` | allow | deny | allow | deny |
-| `review` | allow | deny | allow | allow |
-| `write` | allow | allow | allow | deny |
-| `coding` | allow | allow | allow | allow |
+| preset | FS read | FS write | FS copy | FS move | FS delete | Agent plan | Agent build | Artifact upload |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `readonly` | allow | deny | deny | deny | deny | deny | deny | deny |
+| `review` | allow | deny | deny | deny | deny | allow | deny | deny |
+| `write` | allow | allow | allow | deny | deny | deny | deny | allow |
+| `coding` | allow | allow | allow | approval | approval | allow | approval | approval |
 
+- `git.read` and `artifact.read` are `allow` in every preset; `git.stage`, `git.commit`, `command.profiles`, and `command.arbitrary` are `deny` in every preset.
 - Rejects filesystem roots, files, missing paths, duplicate canonical paths, duplicate ids, invalid ids, and empty/overlong names.
 - On success, prints the workspace id, name, absolute path, and permission summary; the absolute path here appears only in local CLI output and does not enter MCP.
 
 `workspace list`:
 
-- Prints a local table: ID, NAME, AVAILABLE, READ, WRITE, GIT, AGENT, PATH.
+- Prints a local table with availability and permission values.
 - Unavailable workspaces show the reason (such as `path does not exist`, `path is not a directory`, `path is not absolute`), but do not make the command fail.
 - Absolute paths appear only in local CLI output.
 
 `workspace remove`:
 
-- Only removes the registration from the configuration; **it does not delete files on disk**.
+- Only removes the registration from the configuration; **it does not delete files on disk, approval records, change journals, or trash**.
 - An unknown id returns `WORKSPACE_NOT_FOUND`.
-- Saves the v4 configuration after removal.
+- Saves the v5 configuration after removal.
 
-To change permissions, prefer `workspace set <id> --preset <preset>`; there is no need to remove/add first.
+`approvals`:
+
+- `list` sorts newest first and marks stale pending/approved records expired. `--status` filters by one of `pending`, `approved`, `denied`, `expired`, `used`.
+- `approve` approves a pending request once; approving an already-approved request is idempotent. Denied/expired/used requests cannot be approved.
+- `deny` marks a pending/approved request denied; an already-denied request is idempotent.
+- Approval ids must match `apr_<uuid>`. Unknown or malformed ids return `APPROVAL_NOT_FOUND` without exposing paths.
+- Approval records and ids are local secrets; do not log or share them.
 
 ## 8. Initialization, Saving, and Permissions
 
 ```powershell
-bun src/index.ts init          # Create a default v4 configuration
+bun src/index.ts init          # Create a default v5 configuration
 bun src/index.ts init --force  # Overwrite an existing configuration
 ```
 
@@ -415,10 +573,13 @@ bun src/index.ts init --force  # Overwrite an existing configuration
 
 ## 9. Version and Current Limitations
 
-- Configuration version is `4`; `1` / `2` / `3` are only used for in-memory migration.
-- The first Phase 2 slice has `agents.opencode`, but **no** `tasks`, `sessions`, `approval`, or persistent configuration sections; tasks exist only in memory.
+- Configuration version is `5`; `1` / `2` / `3` / `4` are only used for in-memory migration.
+- `agents.opencode`, local `approvals`, ChangeSet limits, and workspace status/context are implemented.
+- `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, session, audit, or event tool exists.**
+- There is no `tasks`, `sessions`, `audit`, `events`, or `commandProfiles` configuration section; tasks exist only in memory.
 - `tunnel.enabled`, `tunnel.tunnelId`, `tunnel.runtimeKey`, and `tunnel.command` drive the tunnel child process for `start`; `start` does not download `tunnel-client` automatically.
 - There is no configuration hot reload, config validation command, or config export command; `doctor` reports whether the configuration is valid.
 - There is no local TLS configuration option; the local link is HTTP.
 - `security` is global, not configured per workspace; workspaces only have `permissions`.
-- The Agent's `build` mode is not a security boundary; per-operation approval and an OS sandbox are still unimplemented.
+- Local approvals are plaintext, one-shot, and TTL-bound. There is no approval signature, audit trail, approval UI, or multi-user attribution.
+- The Agent's `build` mode is not a security boundary; `agent.build=approval` authorizes a task but does not sandbox OpenCode.

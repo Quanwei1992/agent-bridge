@@ -6,7 +6,59 @@ export interface ToolErrorPayload {
   readonly error: {
     readonly code: string;
     readonly message: string;
+    readonly details?: Record<string, unknown>;
   };
+}
+
+const UNSAFE_DETAIL_KEY =
+  /path|token|secret|prompt|content|authorization|cookie|private[-_]?key|runtime[-_]?key/i;
+
+/**
+ * Details are optional machine-readable fields (approval id, hashes, counts).
+ * Drop path/secret-bearing keys and sanitize strings with the same fallback
+ * used for error messages. This is deliberately conservative.
+ */
+function sanitizeDetails(
+  details: Record<string, unknown> | undefined,
+  depth = 0,
+): Record<string, unknown> | undefined {
+  if (details === undefined || depth > 3) return undefined;
+
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(details)) {
+    if (UNSAFE_DETAIL_KEY.test(key)) continue;
+
+    if (typeof value === "string") {
+      result[key] = sanitizeMessage(value);
+      continue;
+    }
+    if (typeof value === "number" || typeof value === "boolean" || value === null) {
+      result[key] = value;
+      continue;
+    }
+    if (Array.isArray(value)) {
+      result[key] = value
+        .slice(0, 50)
+        .map((item) => {
+          if (typeof item === "string") return sanitizeMessage(item);
+          if (typeof item === "number" || typeof item === "boolean" || item === null) {
+            return item;
+          }
+          if (typeof item === "object") {
+            return sanitizeDetails(item as Record<string, unknown>, depth + 1) ?? {};
+          }
+          return undefined;
+        })
+        .filter((item) => item !== undefined);
+      continue;
+    }
+    if (typeof value === "object") {
+      const nested = sanitizeDetails(value as Record<string, unknown>, depth + 1);
+      if (nested !== undefined) result[key] = nested;
+    }
+  }
+
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 /**
@@ -36,12 +88,17 @@ export function toolOk<T extends object>(value: T): CallToolResult {
 export function toolError(error: unknown, logger?: Logger): CallToolResult {
   if (error instanceof BridgeError) {
     logger?.debug("tool call failed", { code: error.code });
+    const details = sanitizeDetails(error.details);
     return {
       content: [
         {
           type: "text",
           text: JSON.stringify({
-            error: { code: error.code, message: sanitizeMessage(error.message) },
+            error: {
+              code: error.code,
+              message: sanitizeMessage(error.message),
+              ...(details === undefined ? {} : { details }),
+            },
           } satisfies ToolErrorPayload),
         },
       ],

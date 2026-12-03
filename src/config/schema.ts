@@ -2,7 +2,7 @@ import { posix, win32 } from "node:path";
 import * as z from "zod/v4";
 import { ConfigError } from "../shared/errors.js";
 
-export const CONFIG_VERSION = 4;
+export const CONFIG_VERSION = 5;
 export const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1", "[::1]"] as const;
 
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -24,6 +24,14 @@ export const DEFAULT_IGNORED_DIRECTORIES = [
   "target",
   "vendor",
 ] as const;
+
+export const DEFAULT_APPROVAL_TTL_SECONDS = 300;
+export const MIN_APPROVAL_TTL_SECONDS = 30;
+export const MAX_APPROVAL_TTL_SECONDS = 3600;
+
+export const DEFAULT_MAX_BATCH_CHANGES = 50;
+export const DEFAULT_MAX_BATCH_BYTES = 4_194_304;
+export const DEFAULT_MAX_CONTEXT_BYTES = 65_536;
 
 function isLoopbackHost(host: string): boolean {
   return (LOOPBACK_HOSTS as readonly string[]).includes(host);
@@ -130,45 +138,42 @@ export const loggingConfigSchema = z
   })
   .strict();
 
-const permissionPolicySchema = z.enum(["allow", "deny"]);
+/** Current permission policy. `approval` means the owner must approve once. */
+const permissionPolicySchema = z.enum(["allow", "deny", "approval"]);
 
-const filesystemPermissionsSchema = z
+/** Reads have no approval flow; keep them explicit allow/deny. */
+const directReadPolicySchema = z.enum(["allow", "deny"]);
+
+/** Frozen v2/v3/v4 permission policy. `approval` did not exist before v5. */
+const legacyPermissionPolicySchema = z.enum(["allow", "deny"]);
+
+const filesystemPermissionsV4Schema = z
   .object({
-    read: permissionPolicySchema.default("allow"),
-    write: permissionPolicySchema.default("deny"),
+    read: legacyPermissionPolicySchema.default("allow"),
+    write: legacyPermissionPolicySchema.default("deny"),
   })
   .strict();
 
-const gitPermissionsSchema = z
+const gitPermissionsV4Schema = z
   .object({
-    read: permissionPolicySchema.default("allow"),
+    read: legacyPermissionPolicySchema.default("allow"),
   })
   .strict();
 
-const workspacePermissionsV2Schema = z
+/**
+ * Frozen v4 workspace permissions. Do not add v5 actions here: a v4 file must
+ * not silently accept `copy`, `stage`, `plan` or other v5-only fields.
+ */
+const workspacePermissionsV4Schema = z
   .object({
-    filesystem: filesystemPermissionsSchema.default(() => ({
+    filesystem: filesystemPermissionsV4Schema.default(() => ({
       read: "allow" as const,
       write: "deny" as const,
     })),
-    git: gitPermissionsSchema.default(() => ({ read: "allow" as const })),
-  })
-  .strict()
-  .default(() => ({
-    filesystem: { read: "allow" as const, write: "deny" as const },
-    git: { read: "allow" as const },
-  }));
-
-export const workspacePermissionsSchema = z
-  .object({
-    filesystem: filesystemPermissionsSchema.default(() => ({
-      read: "allow" as const,
-      write: "deny" as const,
-    })),
-    git: gitPermissionsSchema.default(() => ({ read: "allow" as const })),
+    git: gitPermissionsV4Schema.default(() => ({ read: "allow" as const })),
     agent: z
       .object({
-        run: permissionPolicySchema.default("deny"),
+        run: legacyPermissionPolicySchema.default("deny"),
       })
       .strict()
       .default(() => ({ run: "deny" as const })),
@@ -179,6 +184,105 @@ export const workspacePermissionsSchema = z
     git: { read: "allow" as const },
     agent: { run: "deny" as const },
   }));
+
+const workspacePermissionsV2Schema = z
+  .object({
+    filesystem: filesystemPermissionsV4Schema.default(() => ({
+      read: "allow" as const,
+      write: "deny" as const,
+    })),
+    git: gitPermissionsV4Schema.default(() => ({ read: "allow" as const })),
+  })
+  .strict()
+  .default(() => ({
+    filesystem: { read: "allow" as const, write: "deny" as const },
+    git: { read: "allow" as const },
+  }));
+
+const filesystemPermissionsSchema = z
+  .object({
+    // Read operations have no approval flow; requireApproval is supported for
+    // write/copy/move/delete and the agent/command/artifact groups.
+    read: directReadPolicySchema.default("allow"),
+    write: permissionPolicySchema.default("deny"),
+    copy: permissionPolicySchema.default("deny"),
+    move: permissionPolicySchema.default("deny"),
+    delete: permissionPolicySchema.default("deny"),
+  })
+  .strict();
+
+const gitPermissionsSchema = z
+  .object({
+    read: directReadPolicySchema.default("allow"),
+    stage: permissionPolicySchema.default("deny"),
+    commit: permissionPolicySchema.default("deny"),
+  })
+  .strict();
+
+const agentPermissionsSchema = z
+  .object({
+    plan: permissionPolicySchema.default("deny"),
+    build: permissionPolicySchema.default("deny"),
+  })
+  .strict();
+
+const commandPermissionsSchema = z
+  .object({
+    profiles: permissionPolicySchema.default("deny"),
+    arbitrary: permissionPolicySchema
+      .refine((value) => value === "deny", {
+        message: "workspace command.arbitrary must be denied",
+      })
+      .default("deny"),
+  })
+  .strict();
+
+const artifactPermissionsSchema = z
+  .object({
+    read: directReadPolicySchema.default("allow"),
+    upload: permissionPolicySchema.default("deny"),
+  })
+  .strict();
+
+function createDefaultWorkspacePermissions(): WorkspacePermissionsConfig {
+  return {
+    filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
+    git: { read: "allow", stage: "deny", commit: "deny" },
+    agent: { plan: "deny", build: "deny" },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "deny" },
+  };
+}
+
+export const workspacePermissionsSchema = z
+  .object({
+    filesystem: filesystemPermissionsSchema.default(() => ({
+      read: "allow" as const,
+      write: "deny" as const,
+      copy: "deny" as const,
+      move: "deny" as const,
+      delete: "deny" as const,
+    })),
+    git: gitPermissionsSchema.default(() => ({
+      read: "allow" as const,
+      stage: "deny" as const,
+      commit: "deny" as const,
+    })),
+    agent: agentPermissionsSchema.default(() => ({
+      plan: "deny" as const,
+      build: "deny" as const,
+    })),
+    command: commandPermissionsSchema.default(() => ({
+      profiles: "deny" as const,
+      arbitrary: "deny" as const,
+    })),
+    artifact: artifactPermissionsSchema.default(() => ({
+      read: "allow" as const,
+      upload: "deny" as const,
+    })),
+  })
+  .strict()
+  .default(createDefaultWorkspacePermissions);
 
 export function createDefaultOpenCodeAgentConfig(): OpenCodeAgentConfig {
   return {
@@ -228,6 +332,23 @@ export const agentsConfigSchema = z
   .strict()
   .default(() => ({ opencode: createDefaultOpenCodeAgentConfig() }));
 
+/** Approval requests are stored under the data directory, never configured here. */
+export const approvalsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    ttlSeconds: z
+      .number()
+      .int()
+      .min(MIN_APPROVAL_TTL_SECONDS)
+      .max(MAX_APPROVAL_TTL_SECONDS)
+      .default(DEFAULT_APPROVAL_TTL_SECONDS),
+  })
+  .strict();
+
+export function createDefaultApprovalsConfig(): ApprovalConfig {
+  return { enabled: true, ttlSeconds: DEFAULT_APPROVAL_TTL_SECONDS };
+}
+
 const workspaceIdSchema = z
   .string()
   .regex(
@@ -255,6 +376,15 @@ export const workspaceConfigSchema = z
     name: workspaceNameSchema,
     path: workspacePathSchema,
     permissions: workspacePermissionsSchema,
+  })
+  .strict();
+
+const workspaceConfigV4Schema = z
+  .object({
+    id: workspaceIdSchema,
+    name: workspaceNameSchema,
+    path: workspacePathSchema,
+    permissions: workspacePermissionsV4Schema,
   })
   .strict();
 
@@ -307,6 +437,21 @@ const ignoredDirectorySchema = z
     "security.ignoredDirectories entries must not contain NUL characters",
   );
 
+export function createDefaultSecurityConfig(): SecurityConfig {
+  return {
+    allowOutsideWorkspace: false,
+    blockedPaths: [...DEFAULT_BLOCKED_PATHS],
+    ignoredDirectories: [...DEFAULT_IGNORED_DIRECTORIES],
+    maxFileBytes: 1_048_576,
+    maxOutputBytes: 262_144,
+    maxSearchResults: 100,
+    maxTreeEntries: 500,
+    maxBatchChanges: DEFAULT_MAX_BATCH_CHANGES,
+    maxBatchBytes: DEFAULT_MAX_BATCH_BYTES,
+    maxContextBytes: DEFAULT_MAX_CONTEXT_BYTES,
+  };
+}
+
 export const securityConfigSchema = z
   .object({
     allowOutsideWorkspace: z
@@ -325,6 +470,9 @@ export const securityConfigSchema = z
     maxOutputBytes: z.number().int().min(1024).max(1_048_576).default(262_144),
     maxSearchResults: z.number().int().min(1).max(500).default(100),
     maxTreeEntries: z.number().int().min(1).max(2000).default(500),
+    maxBatchChanges: z.number().int().min(1).max(200).default(DEFAULT_MAX_BATCH_CHANGES),
+    maxBatchBytes: z.number().int().min(1024).max(16_777_216).default(DEFAULT_MAX_BATCH_BYTES),
+    maxContextBytes: z.number().int().min(1024).max(1_048_576).default(DEFAULT_MAX_CONTEXT_BYTES),
   })
   .strict();
 
@@ -367,7 +515,7 @@ const bridgeConfigV2Schema = z
       proxy: "",
     })),
     workspaces: z.array(workspaceConfigV2Schema).default(() => []),
-    security: securityConfigSchema.default(() => createDefaultSecurityConfig()),
+    security: securityConfigSchema.default(createDefaultSecurityConfig),
     logging: loggingConfigSchema.default(() => ({ level: "info" as const })),
   })
   .strict()
@@ -405,8 +553,48 @@ const bridgeConfigV3Schema = z
     agents: agentsConfigSchema.default(() => ({
       opencode: createDefaultOpenCodeAgentConfig(),
     })),
-    workspaces: z.array(workspaceConfigSchema).default(() => []),
-    security: securityConfigSchema.default(() => createDefaultSecurityConfig()),
+    workspaces: z.array(workspaceConfigV4Schema).default(() => []),
+    security: securityConfigSchema.default(createDefaultSecurityConfig),
+    logging: loggingConfigSchema.default(() => ({ level: "info" as const })),
+  })
+  .strict()
+  .superRefine((config, context) => {
+    const seen = new Set<string>();
+    for (const [index, workspace] of config.workspaces.entries()) {
+      if (seen.has(workspace.id)) {
+        context.addIssue({
+          code: "custom",
+          message: `workspace id "${workspace.id}" is duplicated`,
+          path: ["workspaces", index, "id"],
+        });
+      }
+      seen.add(workspace.id);
+    }
+  });
+
+/** Shape written by Phase 2 final slice (`version: 4`). Kept only for migration. */
+const bridgeConfigV4Schema = z
+  .object({
+    version: z.literal(4),
+    server: serverConfigSchema.default(() => ({
+      host: "127.0.0.1",
+      port: 8765,
+      allowedHosts: ["localhost", "127.0.0.1", "[::1]"],
+      authTokenEnv: "AGENT_BRIDGE_HTTP_TOKEN",
+    })),
+    tunnel: tunnelConfigSchema.default(() => ({
+      provider: "openai" as const,
+      enabled: false,
+      tunnelId: "",
+      runtimeKey: "",
+      command: "tunnel-client",
+      proxy: "",
+    })),
+    agents: agentsConfigSchema.default(() => ({
+      opencode: createDefaultOpenCodeAgentConfig(),
+    })),
+    workspaces: z.array(workspaceConfigV4Schema).default(() => []),
+    security: securityConfigSchema.default(createDefaultSecurityConfig),
     logging: loggingConfigSchema.default(() => ({ level: "info" as const })),
   })
   .strict()
@@ -445,7 +633,8 @@ export const bridgeConfigSchema = z
       opencode: createDefaultOpenCodeAgentConfig(),
     })),
     workspaces: z.array(workspaceConfigSchema).default(() => []),
-    security: securityConfigSchema.default(() => createDefaultSecurityConfig()),
+    security: securityConfigSchema.default(createDefaultSecurityConfig),
+    approvals: approvalsConfigSchema.default(createDefaultApprovalsConfig),
     logging: loggingConfigSchema.default(() => ({ level: "info" as const })),
   })
   .strict()
@@ -463,13 +652,17 @@ export const bridgeConfigSchema = z
     }
   });
 
+export type PermissionPolicy = z.output<typeof permissionPolicySchema>;
+export type ApprovalConfig = z.output<typeof approvalsConfigSchema>;
 export type BridgeConfig = z.output<typeof bridgeConfigSchema>;
 export type ServerConfig = z.output<typeof serverConfigSchema>;
 export type TunnelConfig = z.output<typeof tunnelConfigSchema>;
 export type LoggingConfig = z.output<typeof loggingConfigSchema>;
 export type SecurityConfig = z.output<typeof securityConfigSchema>;
 export type WorkspacePermissionsConfig = z.output<typeof workspacePermissionsSchema>;
+export type WorkspacePermissionsV4 = z.output<typeof workspacePermissionsV4Schema>;
 export type WorkspaceConfig = z.output<typeof workspaceConfigSchema>;
+export type WorkspaceConfigV4 = z.output<typeof workspaceConfigV4Schema>;
 export type OpenCodeAgentConfig = z.output<typeof openCodeAgentConfigSchema>;
 export type AgentsConfig = z.output<typeof agentsConfigSchema>;
 
@@ -486,10 +679,6 @@ function invalidConfig(error: z.ZodError): ConfigError {
   return new ConfigError(`Invalid Agent Bridge config: ${formatIssues(error)}`);
 }
 
-export function createDefaultSecurityConfig(): SecurityConfig {
-  return securityConfigSchema.parse({});
-}
-
 function migrateTunnelFromV3(tunnel: z.output<typeof tunnelConfigV3Schema>): TunnelConfig {
   return {
     provider: tunnel.provider,
@@ -502,8 +691,44 @@ function migrateTunnelFromV3(tunnel: z.output<typeof tunnelConfigV3Schema>): Tun
 }
 
 /**
- * Parses a config object. Version 4 is current; version 1, 2 and 3 files are
- * migrated to version 4 in memory (the file on disk is left untouched).
+ * v4 had one `agent.run` switch and a global OpenCode `mode`. v5 splits agent
+ * permissions per mode:
+ *
+ * - run deny -> plan deny, build deny
+ * - run allow + mode plan -> plan allow, build deny
+ * - run allow + mode build -> plan allow, build approval (owner-approved default)
+ */
+function migrateWorkspacePermissionsFromV4(
+  permissions: WorkspacePermissionsV4,
+  mode: OpenCodeAgentConfig["mode"],
+): WorkspacePermissionsConfig {
+  const agentAllowed = permissions.agent.run === "allow";
+
+  return {
+    filesystem: {
+      read: permissions.filesystem.read,
+      write: permissions.filesystem.write,
+      copy: "deny",
+      move: "deny",
+      delete: "deny",
+    },
+    git: {
+      read: permissions.git.read,
+      stage: "deny",
+      commit: "deny",
+    },
+    agent: {
+      plan: agentAllowed ? "allow" : "deny",
+      build: agentAllowed ? (mode === "build" ? "approval" : "deny") : "deny",
+    },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "deny" },
+  };
+}
+
+/**
+ * Parses a config object. Version 5 is current; version 1, 2, 3 and 4 files are
+ * migrated to version 5 in memory (the file on disk is left untouched).
  * Unknown or missing versions fail clearly.
  */
 export function parseConfig(input: unknown): BridgeConfig {
@@ -529,6 +754,7 @@ export function parseConfig(input: unknown): BridgeConfig {
       agents: { opencode: createDefaultOpenCodeAgentConfig() },
       workspaces: [],
       security: createDefaultSecurityConfig(),
+      approvals: createDefaultApprovalsConfig(),
       logging: legacy.data.logging,
     };
   }
@@ -537,19 +763,26 @@ export function parseConfig(input: unknown): BridgeConfig {
     const legacy = bridgeConfigV2Schema.safeParse(input);
     if (!legacy.success) throw invalidConfig(legacy.error);
 
+    const agents: AgentsConfig = { opencode: createDefaultOpenCodeAgentConfig() };
+
     return {
       version: CONFIG_VERSION,
       server: legacy.data.server,
       tunnel: migrateTunnelFromV3(legacy.data.tunnel),
-      agents: { opencode: createDefaultOpenCodeAgentConfig() },
+      agents,
       workspaces: legacy.data.workspaces.map((workspace) => ({
         ...workspace,
-        permissions: {
-          ...workspace.permissions,
-          agent: { run: "deny" as const },
-        },
+        permissions: migrateWorkspacePermissionsFromV4(
+          {
+            filesystem: workspace.permissions.filesystem,
+            git: workspace.permissions.git,
+            agent: { run: "deny" },
+          },
+          agents.opencode.mode,
+        ),
       })),
       security: legacy.data.security,
+      approvals: createDefaultApprovalsConfig(),
       logging: legacy.data.logging,
     };
   }
@@ -563,15 +796,44 @@ export function parseConfig(input: unknown): BridgeConfig {
       server: legacy.data.server,
       tunnel: migrateTunnelFromV3(legacy.data.tunnel),
       agents: legacy.data.agents,
-      workspaces: legacy.data.workspaces,
+      workspaces: legacy.data.workspaces.map((workspace) => ({
+        ...workspace,
+        permissions: migrateWorkspacePermissionsFromV4(
+          workspace.permissions,
+          legacy.data.agents.opencode.mode,
+        ),
+      })),
       security: legacy.data.security,
+      approvals: createDefaultApprovalsConfig(),
+      logging: legacy.data.logging,
+    };
+  }
+
+  if (version === 4) {
+    const legacy = bridgeConfigV4Schema.safeParse(input);
+    if (!legacy.success) throw invalidConfig(legacy.error);
+
+    return {
+      version: CONFIG_VERSION,
+      server: legacy.data.server,
+      tunnel: legacy.data.tunnel,
+      agents: legacy.data.agents,
+      workspaces: legacy.data.workspaces.map((workspace) => ({
+        ...workspace,
+        permissions: migrateWorkspacePermissionsFromV4(
+          workspace.permissions,
+          legacy.data.agents.opencode.mode,
+        ),
+      })),
+      security: legacy.data.security,
+      approvals: createDefaultApprovalsConfig(),
       logging: legacy.data.logging,
     };
   }
 
   if (version !== CONFIG_VERSION) {
     throw new ConfigError(
-      `Unsupported Agent Bridge config version: ${String(version)}. Expected version ${CONFIG_VERSION} (versions 1, 2 and 3 are migrated automatically).`,
+      `Unsupported Agent Bridge config version: ${String(version)}. Expected version ${CONFIG_VERSION} (versions 1, 2, 3 and 4 are migrated automatically).`,
     );
   }
 

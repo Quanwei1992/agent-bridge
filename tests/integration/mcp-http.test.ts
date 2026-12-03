@@ -8,29 +8,40 @@ import {
   TOKEN_HEADER,
 } from "../../src/mcp/transport.js";
 import { createSilentLogger } from "../../src/shared/logger.js";
+import { CAPABILITIES } from "../../src/shared/version.js";
 import { httpRequest } from "../helpers/http.js";
 
 const TOKEN = "phase0-integration-token-42";
 const silentLogger = createSilentLogger();
-const CAPABILITIES = ["bridge.health", "workspace", "filesystem", "git.read"];
 
 const READ_ONLY_TOOLS = [
   "bridge_health",
   "workspace_list",
   "workspace_info",
   "workspace_tree",
+  "workspace_status",
+  "workspace_context",
   "file_read",
+  "file_read_batch",
   "file_find",
   "file_search",
   "file_stat",
   "git_status",
   "git_diff",
   "git_log",
+  "git_show",
+  "git_branch_list",
   "agent_list",
   "agent_task_status",
 ] as const;
 
-const WRITE_TOOLS = ["file_write", "file_patch", "agent_run", "agent_task_cancel"] as const;
+const WRITE_TOOLS = [
+  "file_write",
+  "file_patch",
+  "file_apply_changes",
+  "agent_run",
+  "agent_task_cancel",
+] as const;
 
 const EXPECTED_TOOL_NAMES = [...READ_ONLY_TOOLS, ...WRITE_TOOLS];
 
@@ -127,7 +138,7 @@ async function expectBridgeTools(client: Client): Promise<void> {
   expect(result.structuredContent).toMatchObject({
     status: "ok",
     name: "agent-bridge",
-    version: "0.2.0",
+    version: "0.3.0",
     transport: "streamable-http",
     protocol: { modern: "2026-07-28", legacy: "stateless" },
     tunnel: { enabled: false, state: "disabled" },
@@ -216,7 +227,7 @@ describe("Streamable HTTP server", () => {
     expect(body).toMatchObject({
       status: "ok",
       name: "agent-bridge",
-      version: "0.2.0",
+      version: "0.3.0",
       transport: "streamable-http",
       capabilities: CAPABILITIES,
     });

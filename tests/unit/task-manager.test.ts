@@ -10,6 +10,7 @@ import type {
 import { parseConfig } from "../../src/config/schema.js";
 import { WorkspaceManager } from "../../src/core/workspace/index.js";
 import { BridgeError } from "../../src/shared/errors.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const tempDirectories: string[] = [];
@@ -37,16 +38,14 @@ async function setup(options: {
   tempDirectories.push(root);
 
   const config = parseConfig({
-    version: 4,
+    version: 5,
     workspaces: [
       {
         id: "test",
         path: root,
-        permissions: {
-          filesystem: { read: "allow", write: "deny" },
-          git: { read: "allow" },
-          agent: { run: options.agentRun ?? "allow" },
-        },
+        permissions: workspacePermissions({
+          agent: { plan: options.agentRun ?? "allow" },
+        }),
       },
     ],
   });

@@ -1,6 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import type { BridgeServices } from "../services.js";
 import {
+  fileApplyChangesInputSchema,
+  fileApplyChangesOutputSchema,
+  fileReadBatchInputSchema,
+  fileReadBatchOutputSchema,
+} from "./phase1-schemas.js";
+import {
   fileFindInputSchema,
   fileFindOutputSchema,
   filePatchInputSchema,
@@ -19,8 +25,10 @@ import { runTool } from "./tool-result.js";
 
 export const FILE_TOOL_NAMES = [
   "file_read",
+  "file_read_batch",
   "file_write",
   "file_patch",
+  "file_apply_changes",
   "file_find",
   "file_search",
   "file_stat",
@@ -50,6 +58,27 @@ export function registerFileTools(server: McpServer, services: BridgeServices): 
   );
 
   server.registerTool(
+    "file_read_batch",
+    {
+      title: "Read Files Batch",
+      description:
+        "Read up to 50 workspace text files in one bounded call. Each file returns its own content, hash, size, line range and error; the total content budget is capped and later files are marked truncated.",
+      inputSchema: fileReadBatchInputSchema,
+      outputSchema: fileReadBatchOutputSchema,
+      annotations: TOOL_ANNOTATIONS.readOnly,
+    },
+    async (input) =>
+      runTool(
+        () =>
+          services.fileService.readBatch(input.workspaceId, {
+            files: input.files,
+            ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
+          }),
+        services.logger,
+      ),
+  );
+
+  server.registerTool(
     "file_write",
     {
       title: "Write File",
@@ -67,6 +96,7 @@ export function registerFileTools(server: McpServer, services: BridgeServices): 
             content: input.content,
             ...(input.expectedHash === undefined ? {} : { expectedHash: input.expectedHash }),
             ...(input.createParents === undefined ? {} : { createParents: input.createParents }),
+            ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
           }),
         services.logger,
       ),
@@ -88,11 +118,35 @@ export function registerFileTools(server: McpServer, services: BridgeServices): 
           services.fileService.patch(input.workspaceId, {
             path: input.path,
             expectedHash: input.expectedHash,
+            ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
             edits: input.edits.map((edit) => ({
               oldText: edit.oldText,
               newText: edit.newText,
               ...(edit.replaceAll === undefined ? {} : { replaceAll: edit.replaceAll }),
             })),
+          }),
+        services.logger,
+      ),
+  );
+
+  server.registerTool(
+    "file_apply_changes",
+    {
+      title: "Apply File Changes",
+      description:
+        "Preflight and apply an ordered set of write, patch, copy, move and delete changes. dryRun returns the plan without writing. Move/delete require a local approval when the workspace policy says approval. This is per-file atomic with journaling and best-effort rollback, not a database transaction.",
+      inputSchema: fileApplyChangesInputSchema,
+      outputSchema: fileApplyChangesOutputSchema,
+      annotations: TOOL_ANNOTATIONS.write,
+    },
+    async (input) =>
+      runTool(
+        () =>
+          services.changeSetService.apply({
+            workspaceId: input.workspaceId,
+            changes: input.changes,
+            ...(input.dryRun === undefined ? {} : { dryRun: input.dryRun }),
+            ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
           }),
         services.logger,
       ),

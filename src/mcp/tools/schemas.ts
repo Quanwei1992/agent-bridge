@@ -27,7 +27,7 @@ export const sha256HexSchema = z
   .regex(SHA256_PATTERN, "expectedHash must be 64 hexadecimal characters")
   .describe("SHA-256 hex digest of the current file content.");
 
-const permissionPolicySchema = z.enum(["allow", "deny"]);
+const permissionPolicySchema = z.enum(["allow", "deny", "approval"]);
 
 export const workspacePermissionsOutputSchema = z
   .object({
@@ -35,16 +35,34 @@ export const workspacePermissionsOutputSchema = z
       .object({
         read: permissionPolicySchema,
         write: permissionPolicySchema,
+        copy: permissionPolicySchema,
+        move: permissionPolicySchema,
+        delete: permissionPolicySchema,
       })
       .strict(),
     git: z
       .object({
         read: permissionPolicySchema,
+        stage: permissionPolicySchema,
+        commit: permissionPolicySchema,
       })
       .strict(),
     agent: z
       .object({
-        run: permissionPolicySchema,
+        plan: permissionPolicySchema,
+        build: permissionPolicySchema,
+      })
+      .strict(),
+    command: z
+      .object({
+        profiles: permissionPolicySchema,
+        arbitrary: permissionPolicySchema,
+      })
+      .strict(),
+    artifact: z
+      .object({
+        read: permissionPolicySchema,
+        upload: permissionPolicySchema,
       })
       .strict(),
   })
@@ -130,6 +148,12 @@ export const fileWriteInputSchema = z
       .boolean()
       .optional()
       .describe("Create missing parent directories when the file does not exist."),
+    approvalId: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Local approval id when filesystem.write requires approval."),
   })
   .strict();
 
@@ -138,6 +162,12 @@ export const filePatchInputSchema = z
     workspaceId: workspaceIdSchema,
     path: relativePathSchema,
     expectedHash: sha256HexSchema,
+    approvalId: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Local approval id when filesystem.write requires approval."),
     edits: z
       .array(
         z
@@ -221,7 +251,25 @@ export const gitDiffInputSchema = z
   .object({
     workspaceId: workspaceIdSchema,
     path: optionalRelativePathSchema.describe("Optional path filter."),
+    paths: z
+      .array(relativePathSchema)
+      .max(20)
+      .optional()
+      .describe("Additional workspace-relative path filters (at most 20)."),
     staged: z.boolean().optional().describe("Show staged changes instead of unstaged changes."),
+    from: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Optional left-side commit ref; requires to."),
+    to: z
+      .string()
+      .min(1)
+      .max(200)
+      .optional()
+      .describe("Optional right-side commit ref; requires from."),
+    statOnly: z.boolean().optional().describe("Return --stat output instead of a full diff."),
     maxBytes: z
       .number()
       .int()
@@ -243,6 +291,30 @@ export const gitLogInputSchema = z
       .max(100)
       .optional()
       .describe("Maximum number of commits to return (1-100, default 20)."),
+    ref: z.string().min(1).max(200).optional().describe("Optional commit ref; defaults to HEAD."),
+    cursor: z
+      .string()
+      .min(1)
+      .max(2_048)
+      .optional()
+      .describe("Opaque cursor returned as nextCursor by a previous call."),
+    author: z.string().min(1).max(200).optional().describe("Literal author filter (fixed string)."),
+  })
+  .strict();
+
+export const gitShowInputSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
+    ref: z.string().min(1).max(200).describe("Commit ref to read."),
+    path: relativePathSchema.describe("Workspace-relative file path at that ref."),
+    startLine: z.number().int().min(1).max(1_000_000).optional(),
+    maxLines: z.number().int().min(1).max(2_000).optional(),
+  })
+  .strict();
+
+export const gitBranchListInputSchema = z
+  .object({
+    workspaceId: workspaceIdSchema,
   })
   .strict();
 
@@ -385,6 +457,7 @@ export const gitDiffOutputSchema = z
     staged: z.boolean(),
     diff: z.string(),
     truncated: z.boolean(),
+    statOnly: z.boolean().optional(),
   })
   .strict();
 
@@ -402,6 +475,41 @@ export const gitLogOutputSchema = z
         })
         .strict(),
     ),
+    truncated: z.boolean(),
+    nextCursor: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const gitShowOutputSchema = z
+  .object({
+    workspaceId: z.string().min(1),
+    ref: z.string().min(1),
+    path: z.string().min(1),
+    binary: z.boolean(),
+    content: z.string().optional(),
+    startLine: z.number().int().positive().optional(),
+    endLine: z.number().int().nonnegative().optional(),
+    totalLines: z.number().int().nonnegative().optional(),
+    size: z.number().int().nonnegative().optional(),
+    sha256: z.string().min(1).optional(),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const gitBranchInfoOutputSchema = z
+  .object({
+    name: z.string().min(1),
+    oid: z.string().min(1),
+    type: z.enum(["branch", "remote", "tag"]),
+    upstream: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const gitBranchListOutputSchema = z
+  .object({
+    workspaceId: z.string().min(1),
+    branches: z.array(gitBranchInfoOutputSchema),
+    tags: z.array(gitBranchInfoOutputSchema),
     truncated: z.boolean(),
   })
   .strict();
@@ -444,6 +552,16 @@ export const agentRunInputSchema = z
         "Task instructions for the local agent. The agent runs in the workspace with the configured mode.",
       ),
     agentId: agentIdSchema.optional(),
+    mode: z
+      .enum(["plan", "build"])
+      .optional()
+      .describe("Optional per-task mode; defaults to the configured agent mode."),
+    approvalId: z
+      .string()
+      .min(1)
+      .max(128)
+      .optional()
+      .describe("Local approval id when the workspace requires approval for this mode."),
   })
   .strict();
 
@@ -452,6 +570,7 @@ export const agentTaskSnapshotSchema = z
     taskId: taskIdSchema,
     agentId: z.string().min(1),
     workspaceId: z.string().min(1),
+    mode: z.enum(["plan", "build"]).optional(),
     status: z.enum(["running", "succeeded", "failed", "cancelled"]),
     createdAt: z.string().min(1),
     startedAt: z.string().min(1).optional(),

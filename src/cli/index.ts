@@ -1,6 +1,7 @@
 import { Command, CommanderError } from "commander";
 import { errorMessage } from "../shared/errors.js";
 import { VERSION } from "../shared/version.js";
+import { createApprovalsCommand } from "./commands/approvals.js";
 import { createDoctorCommand } from "./commands/doctor.js";
 import { createInitCommand } from "./commands/init.js";
 import { createSetupCommand } from "./commands/setup.js";
@@ -26,6 +27,7 @@ export function createProgram(): Command {
   program.addCommand(createDoctorCommand());
   program.addCommand(createTunnelCommand());
   program.addCommand(createWorkspaceCommand());
+  program.addCommand(createApprovalsCommand());
 
   return program;
 }

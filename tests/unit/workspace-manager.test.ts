@@ -17,6 +17,7 @@ import { assertPermission } from "../../src/core/workspace/permissions.js";
 import type { ResolvedWorkspace, WorkspacePermissions } from "../../src/core/workspace/types.js";
 import { WorkspaceManager } from "../../src/core/workspace/workspace-manager.js";
 import { BridgeError } from "../../src/shared/errors.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 
 const tempDirectories: string[] = [];
 
@@ -32,16 +33,14 @@ function makeWorkspaceDirectory(parent: string, name = "example-project"): strin
   return directory;
 }
 
+const DEFAULT_PERMISSIONS: WorkspacePermissions = workspacePermissions();
+
 function configFor(workspaces: unknown[]): BridgeConfig {
-  return parseConfig({ version: 4, workspaces });
+  return parseConfig({ version: 5, workspaces });
 }
 
 function resolvedWorkspace(
-  permissions: WorkspacePermissions = {
-    filesystem: { read: "allow", write: "deny" },
-    git: { read: "allow" },
-    agent: { run: "deny" },
-  },
+  permissions: WorkspacePermissions = DEFAULT_PERMISSIONS,
 ): ResolvedWorkspace {
   return {
     id: "demo",
@@ -71,10 +70,7 @@ describe("WorkspaceManager list", () => {
       name: "example-project",
       rootLabel: "example-project",
       available: true,
-      permissions: {
-        filesystem: { read: "allow", write: "deny" },
-        git: { read: "allow" },
-      },
+      permissions: workspacePermissions(),
     });
     expect(summaries[0]?.unavailableReason).toBeUndefined();
     expect(JSON.stringify(summaries)).not.toContain(root);
@@ -89,10 +85,12 @@ describe("WorkspaceManager list", () => {
           id: "custom",
           name: "Custom Name",
           path: root,
-          permissions: {
-            filesystem: { read: "deny", write: "allow" },
-            git: { read: "deny" },
-          },
+          permissions: workspacePermissions({
+            filesystem: { read: "deny", write: "allow", copy: "approval" },
+            git: { read: "deny", stage: "approval" },
+            agent: { plan: "allow", build: "approval" },
+            artifact: { upload: "approval" },
+          }),
         },
       ]),
     );
@@ -101,10 +99,12 @@ describe("WorkspaceManager list", () => {
       id: "custom",
       name: "Custom Name",
       available: true,
-      permissions: {
-        filesystem: { read: "deny", write: "allow" },
-        git: { read: "deny" },
-      },
+      permissions: workspacePermissions({
+        filesystem: { read: "deny", write: "allow", copy: "approval" },
+        git: { read: "deny", stage: "approval" },
+        agent: { plan: "allow", build: "approval" },
+        artifact: { upload: "approval" },
+      }),
     });
   });
 
@@ -161,11 +161,7 @@ describe("WorkspaceManager require", () => {
     const workspace = await manager.require("example");
     expect(workspace.id).toBe("example");
     expect(workspace.root).toBe(realpathSync.native(root));
-    expect(workspace.permissions).toEqual({
-      filesystem: { read: "allow", write: "deny" },
-      git: { read: "allow" },
-      agent: { run: "deny" },
-    });
+    expect(workspace.permissions).toEqual(DEFAULT_PERMISSIONS);
   });
 
   it("rejects unknown ids", async () => {
@@ -245,21 +241,19 @@ describe("workspace permissions", () => {
     expect(() => assertPermission(workspace, "agent", "run")).toThrow(BridgeError);
   });
 
-  it("allows agent.run when the workspace grants it", () => {
-    const workspace = resolvedWorkspace({
-      filesystem: { read: "allow", write: "deny" },
-      git: { read: "allow" },
-      agent: { run: "allow" },
-    });
+  it("allows legacy agent.run when the workspace grants agent.plan", () => {
+    const workspace = resolvedWorkspace(workspacePermissions({ agent: { plan: "allow" } }));
     expect(() => assertPermission(workspace, "agent", "run")).not.toThrow();
   });
 
   it("throws PERMISSION_DENIED without paths", () => {
-    const workspace = resolvedWorkspace({
-      filesystem: { read: "deny", write: "deny" },
-      git: { read: "deny" },
-      agent: { run: "deny" },
-    });
+    const workspace = resolvedWorkspace(
+      workspacePermissions({
+        filesystem: { read: "deny" },
+        git: { read: "deny" },
+        artifact: { read: "deny" },
+      }),
+    );
 
     for (const [category, action] of [
       ["filesystem", "read"],

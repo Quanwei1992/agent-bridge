@@ -2,6 +2,12 @@ export interface BridgeErrorOptions {
   readonly code?: string;
   readonly exitCode?: number;
   readonly cause?: unknown;
+  /**
+   * Optional machine-readable, path-free details. MCP responses may expose
+   * these fields (for example an approval id or a current hash), so callers
+   * must never put absolute paths, secrets, prompts, or file content here.
+   */
+  readonly details?: Record<string, unknown>;
 }
 
 /**
@@ -11,12 +17,14 @@ export interface BridgeErrorOptions {
 export class BridgeError extends Error {
   readonly code: string;
   readonly exitCode: number;
+  readonly details?: Record<string, unknown>;
 
   constructor(message: string, options: BridgeErrorOptions = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = "BridgeError";
     this.code = options.code ?? "BRIDGE_ERROR";
     this.exitCode = options.exitCode ?? 1;
+    this.details = options.details;
   }
 }
 

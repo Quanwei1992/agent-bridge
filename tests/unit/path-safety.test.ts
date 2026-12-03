@@ -22,6 +22,7 @@ import {
   resolveWorkspacePath,
 } from "../../src/core/workspace/path-safety.js";
 import type { ResolvedWorkspace } from "../../src/core/workspace/types.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 
 const tempDirectories: string[] = [];
 const symlinks: string[] = [];
@@ -55,11 +56,7 @@ function makeWorkspace(root: string): ResolvedWorkspace {
     id: "test",
     name: "Test",
     root: realpathSync.native(root),
-    permissions: {
-      filesystem: { read: "allow", write: "deny" },
-      git: { read: "allow" },
-      agent: { run: "deny" },
-    },
+    permissions: workspacePermissions(),
   };
 }
 

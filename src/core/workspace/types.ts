@@ -1,18 +1,16 @@
-/** Filesystem/Git permissions are explicit allow/deny; approval flows are Phase 2. */
-export type PermissionPolicy = "allow" | "deny";
+import type {
+  PermissionPolicy as ConfigPermissionPolicy,
+  WorkspacePermissionsConfig,
+} from "../../config/schema.js";
 
-export interface WorkspacePermissions {
-  readonly filesystem: {
-    readonly read: PermissionPolicy;
-    readonly write: PermissionPolicy;
-  };
-  readonly git: {
-    readonly read: PermissionPolicy;
-  };
-  readonly agent: {
-    readonly run: PermissionPolicy;
-  };
-}
+/** Permission policy shared by config and workspace resolution. */
+export type PermissionPolicy = ConfigPermissionPolicy;
+
+/**
+ * Resolved workspace permissions. Mirrors the v5 configuration shape; the
+ * workspace manager is the only component allowed to resolve and cache it.
+ */
+export type WorkspacePermissions = WorkspacePermissionsConfig;
 
 /**
  * A workspace that was available when the manager was constructed.

@@ -5,7 +5,7 @@ export {
   resolveWorkspacePath,
 } from "./path-safety.js";
 export type { PermissionAction, PermissionCategory } from "./permissions.js";
-export { assertPermission } from "./permissions.js";
+export { assertPermission, isOperationAllowed, permissionFor } from "./permissions.js";
 export type {
   PermissionPolicy,
   ResolvedWorkspace,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createDefaultConfig } from "../../src/config/schema.js";
 import { HealthService } from "../../src/core/health.js";
-import { APP_NAME, VERSION } from "../../src/shared/version.js";
+import { APP_NAME, CAPABILITIES, VERSION } from "../../src/shared/version.js";
 
 function configWithTunnel(enabled: boolean): ReturnType<typeof createDefaultConfig> {
   const config = createDefaultConfig();
@@ -29,7 +29,7 @@ describe("HealthService", () => {
       transport: "streamable-http",
       protocol: { modern: "2026-07-28", legacy: "stateless" },
       tunnel: { enabled: false, state: "disabled" },
-      capabilities: ["bridge.health", "workspace", "filesystem", "git.read"],
+      capabilities: [...CAPABILITIES],
     });
     expect(snapshot.runtime.node).toBe(process.versions.node);
     expect(snapshot.runtime.platform).toBe(process.platform);
@@ -81,14 +81,7 @@ describe("HealthService", () => {
       },
     };
     const snapshot = new HealthService({ config: enabled }).snapshot();
-    expect(snapshot.capabilities).toEqual([
-      "bridge.health",
-      "workspace",
-      "filesystem",
-      "git.read",
-      "agent.opencode",
-      "agent.tasks",
-    ]);
+    expect(snapshot.capabilities).toEqual([...CAPABILITIES, "agent.opencode", "agent.tasks"]);
   });
 
   it("honors a custom version", () => {

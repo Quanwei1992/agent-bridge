@@ -1,3 +1,4 @@
+import type { ApprovalService } from "../../approval/service.js";
 import type { SecurityConfig } from "../../config/schema.js";
 import type { WorkspaceManager } from "../../core/workspace/index.js";
 import { BridgeError } from "../../shared/errors.js";
@@ -7,6 +8,9 @@ export interface FileServiceOptions {
   readonly workspaceManager: WorkspaceManager;
   readonly security: SecurityConfig;
   readonly logger?: Logger;
+  /** Local one-shot approvals for direct file_write/file_patch operations. */
+  readonly approvals?: ApprovalService;
+  readonly approvalsEnabled?: boolean;
 }
 
 export interface WorkspaceTreeEntry {
@@ -32,6 +36,48 @@ export interface FileReadResult {
   readonly totalLines: number;
   readonly truncated: boolean;
   readonly sha256: string;
+}
+
+/** One requested file in a bounded batch read. */
+export interface FileReadBatchRequest {
+  readonly path: string;
+  readonly startLine?: number;
+  readonly maxLines?: number;
+}
+
+export interface FileReadBatchInput {
+  readonly files: FileReadBatchRequest[];
+  /** Total content budget; clamped to `security.maxOutputBytes`. */
+  readonly maxBytes?: number;
+}
+
+export interface FileReadBatchEntry {
+  readonly path: string;
+  readonly content?: string;
+  readonly startLine?: number;
+  readonly endLine?: number;
+  readonly totalLines?: number;
+  readonly truncated: boolean;
+  readonly sha256?: string;
+  readonly size?: number;
+  readonly encoding: "utf-8";
+  readonly error?: {
+    readonly code: string;
+    readonly message: string;
+  };
+}
+
+/**
+ * Batch read result. `files` contains entries up to the first file that does not
+ * fit the remaining byte budget; `truncated` then reports that later files were
+ * not read. Every returned path is workspace-relative.
+ */
+export interface FileReadBatchResult {
+  readonly workspaceId: string;
+  readonly files: FileReadBatchEntry[];
+  readonly totalBytes: number;
+  readonly maxBytes: number;
+  readonly truncated: boolean;
 }
 
 export interface FileWriteResult {
@@ -80,6 +126,7 @@ export interface FileStatResult {
 }
 
 export interface FileServiceErrorDetails {
+  readonly [key: string]: unknown;
   readonly currentHash?: string;
   readonly index?: number;
   readonly count?: number;
@@ -90,10 +137,10 @@ export interface FileServiceErrorDetails {
  * `BridgeError`, so existing CLI/MCP error handling continues to work.
  */
 export class FileServiceError extends BridgeError {
-  readonly details: FileServiceErrorDetails;
+  override readonly details: FileServiceErrorDetails;
 
   constructor(message: string, code: string, details: FileServiceErrorDetails = {}) {
-    super(message, { code });
+    super(message, { code, details });
     this.name = "FileServiceError";
     this.details = details;
   }

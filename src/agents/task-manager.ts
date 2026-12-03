@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { assertPermission } from "../core/workspace/permissions.js";
+import type { ApprovalService } from "../approval/service.js";
+import { permissionFor } from "../core/workspace/permissions.js";
 import type { WorkspaceManager } from "../core/workspace/workspace-manager.js";
 import { BridgeError, errorKind } from "../shared/errors.js";
 import type { Logger } from "../shared/logger.js";
 import type { AgentRegistry } from "./registry.js";
 import type {
   AgentAdapter,
+  AgentMode,
   AgentRunEvent,
   AgentTaskError,
   AgentTaskSnapshot,
@@ -20,6 +22,7 @@ interface TaskRecord {
   readonly taskId: string;
   readonly agentId: string;
   readonly workspaceId: string;
+  readonly mode: AgentMode;
   readonly createdAt: string;
   readonly controller: AbortController;
   status: AgentTaskStatus;
@@ -41,6 +44,8 @@ export interface TaskManagerOptions {
   readonly logger?: Logger;
   readonly maxConcurrent: number;
   readonly maxOutputBytes: number;
+  readonly approvalService?: ApprovalService;
+  readonly approvalsEnabled?: boolean;
   readonly maxTasks?: number;
   readonly retentionMs?: number;
   readonly now?: () => number;
@@ -89,6 +94,8 @@ export class TaskManager {
   private readonly logger?: Logger;
   private readonly maxConcurrent: number;
   private readonly maxOutputBytes: number;
+  private readonly approvalService?: ApprovalService;
+  private readonly approvalsEnabled: boolean;
   private readonly maxTasks: number;
   private readonly retentionMs: number;
   private readonly now: () => number;
@@ -103,6 +110,8 @@ export class TaskManager {
     this.logger = options.logger;
     this.maxConcurrent = options.maxConcurrent;
     this.maxOutputBytes = options.maxOutputBytes;
+    this.approvalService = options.approvalService;
+    this.approvalsEnabled = options.approvalsEnabled ?? false;
     this.maxTasks = options.maxTasks ?? DEFAULT_MAX_TASKS;
     this.retentionMs = options.retentionMs ?? DEFAULT_RETENTION_MS;
     this.now = options.now ?? (() => Date.now());
@@ -112,14 +121,32 @@ export class TaskManager {
     readonly workspaceId: string;
     readonly agentId: string;
     readonly prompt: string;
+    readonly mode?: AgentMode;
+    readonly approvalId?: string;
   }): Promise<AgentTaskSnapshot> {
     if (this.closed) {
       throw new BridgeError("The bridge is shutting down.", { code: "AGENT_SHUTDOWN" });
     }
 
     const workspace = await this.workspaceManager.require(input.workspaceId);
-    assertPermission(workspace, "agent", "run");
-    const { adapter } = this.registry.get(input.agentId);
+    const { adapter, descriptor } = this.registry.get(input.agentId);
+    const mode = input.mode ?? descriptor.mode;
+    const policy = permissionFor(workspace, "agent", mode);
+
+    if (policy === "deny") {
+      throw new BridgeError(`Workspace "${workspace.id}" denies agent.${mode}.`, {
+        code: "PERMISSION_DENIED",
+      });
+    }
+    if (policy === "approval") {
+      await this.requireAgentApproval({
+        workspaceId: workspace.id,
+        agentId: adapter.id,
+        mode,
+        prompt: input.prompt,
+        ...(input.approvalId === undefined ? {} : { approvalId: input.approvalId }),
+      });
+    }
 
     if (this.running >= this.maxConcurrent) {
       throw new BridgeError("The agent is busy; retry after a running task completes.", {
@@ -140,6 +167,7 @@ export class TaskManager {
       taskId: `task_${randomUUID()}`,
       agentId: adapter.id,
       workspaceId: workspace.id,
+      mode,
       createdAt: new Date(this.now()).toISOString(),
       controller: new AbortController(),
       status: "running",
@@ -159,7 +187,7 @@ export class TaskManager {
       promptChars: input.prompt.length,
     });
 
-    record.promise = this.run(record, adapter, workspace.root);
+    record.promise = this.run(record, adapter, workspace.root, mode);
     return this.snapshot(record);
   }
 
@@ -215,6 +243,7 @@ export class TaskManager {
     record: TaskRecord,
     adapter: AgentAdapter,
     workspaceRoot: string,
+    mode: AgentMode,
   ): Promise<void> {
     record.startedAt = new Date(this.now()).toISOString();
 
@@ -223,6 +252,7 @@ export class TaskManager {
         workspaceId: record.workspaceId,
         workspaceRoot,
         prompt: record.prompt,
+        mode,
         signal: record.controller.signal,
         onEvent: (event) => this.onEvent(record, event),
       });
@@ -269,6 +299,56 @@ export class TaskManager {
     }
   }
 
+  /**
+   * Creates a pending local approval bound to the exact workspace/agent/mode/
+   * prompt hash, or consumes an already approved one. The prompt itself is
+   * never stored in the approval record.
+   */
+  private async requireAgentApproval(input: {
+    workspaceId: string;
+    agentId: string;
+    mode: AgentMode;
+    prompt: string;
+    approvalId?: string;
+  }): Promise<void> {
+    const approvals = this.approvalService;
+    if (approvals === undefined || !this.approvalsEnabled) {
+      throw new BridgeError(
+        `Workspace "${input.workspaceId}" requires approval for agent.${input.mode}, but local approvals are unavailable.`,
+        { code: "APPROVAL_REQUIRED" },
+      );
+    }
+
+    const paramsHash = approvals.hashParams({
+      workspaceId: input.workspaceId,
+      agentId: input.agentId,
+      mode: input.mode,
+      prompt: input.prompt,
+    });
+
+    if (input.approvalId === undefined) {
+      const request = await approvals.createRequest({
+        workspaceId: input.workspaceId,
+        operation: `agent.${input.mode}`,
+        target: input.workspaceId,
+        paramsHash,
+        riskSummary:
+          input.mode === "build"
+            ? "Run OpenCode in build mode, which can write files and execute shell commands."
+            : "Run the local agent in plan mode.",
+      });
+      throw new BridgeError(
+        `Workspace "${input.workspaceId}" requires approval for agent.${input.mode}.`,
+        {
+          code: "APPROVAL_REQUIRED",
+          details: { approvalId: request.approvalId, paramsHash },
+        },
+      );
+    }
+
+    await approvals.consume(input.approvalId, paramsHash);
+  }
+
   private onEvent(record: TaskRecord, event: AgentRunEvent): void {
     if (event.type === "tool") {
       if (record.toolsUsed.length < 50 && !record.toolsUsed.includes(event.name)) {
@@ -308,6 +388,7 @@ export class TaskManager {
       taskId: record.taskId,
       agentId: record.agentId,
       workspaceId: record.workspaceId,
+      mode: record.mode,
       status: record.status,
       createdAt: record.createdAt,
       ...(record.startedAt === undefined ? {} : { startedAt: record.startedAt }),

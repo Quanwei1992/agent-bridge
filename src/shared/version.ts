@@ -5,11 +5,21 @@
  * version against this constant.
  */
 export const APP_NAME = "agent-bridge";
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 /** Protocol revisions advertised by the health snapshot. */
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
 export const LEGACY_PROTOCOL_MODE = "stateless";
 
 /** Base features always advertised. Agent capabilities are added when enabled. */
-export const CAPABILITIES = ["bridge.health", "workspace", "filesystem", "git.read"] as const;
+export const CAPABILITIES = [
+  "bridge.health",
+  "workspace",
+  "workspace.context",
+  "filesystem",
+  "filesystem.batch",
+  "filesystem.changeset",
+  "git.read",
+  "git.refs",
+  "approval.local",
+] as const;

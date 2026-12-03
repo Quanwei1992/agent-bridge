@@ -5,26 +5,48 @@ export const WORKSPACE_PRESET_NAMES = ["readonly", "review", "write", "coding"] 
 
 export type WorkspacePreset = (typeof WORKSPACE_PRESET_NAMES)[number];
 
+/**
+ * Preset bundles for config v5.
+ *
+ * Git stage/commit and command execution stay denied unless an owner opts in
+ * explicitly. The `write` preset allows artifact upload because it is the
+ * write-equivalent artifact operation. The `coding` preset allows agent plan
+ * and requires approval for agent build, file move/delete and artifact upload.
+ */
 const PRESET_PERMISSIONS: Record<WorkspacePreset, WorkspacePermissionsConfig> = {
   readonly: {
-    filesystem: { read: "allow", write: "deny" },
-    git: { read: "allow" },
-    agent: { run: "deny" },
+    filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
+    git: { read: "allow", stage: "deny", commit: "deny" },
+    agent: { plan: "deny", build: "deny" },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "deny" },
   },
   review: {
-    filesystem: { read: "allow", write: "deny" },
-    git: { read: "allow" },
-    agent: { run: "allow" },
+    filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
+    git: { read: "allow", stage: "deny", commit: "deny" },
+    agent: { plan: "allow", build: "deny" },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "deny" },
   },
   write: {
-    filesystem: { read: "allow", write: "allow" },
-    git: { read: "allow" },
-    agent: { run: "deny" },
+    filesystem: { read: "allow", write: "allow", copy: "allow", move: "deny", delete: "deny" },
+    git: { read: "allow", stage: "deny", commit: "deny" },
+    agent: { plan: "deny", build: "deny" },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "allow" },
   },
   coding: {
-    filesystem: { read: "allow", write: "allow" },
-    git: { read: "allow" },
-    agent: { run: "allow" },
+    filesystem: {
+      read: "allow",
+      write: "allow",
+      copy: "allow",
+      move: "approval",
+      delete: "approval",
+    },
+    git: { read: "allow", stage: "deny", commit: "deny" },
+    agent: { plan: "allow", build: "approval" },
+    command: { profiles: "deny", arbitrary: "deny" },
+    artifact: { read: "allow", upload: "approval" },
   },
 };
 
@@ -49,5 +71,24 @@ export function permissionsForPreset(preset: WorkspacePreset): WorkspacePermissi
     filesystem: { ...permissions.filesystem },
     git: { ...permissions.git },
     agent: { ...permissions.agent },
+    command: { ...permissions.command },
+    artifact: { ...permissions.artifact },
   };
+}
+
+/** Multi-line, path-free permission details for local CLI output. */
+export function formatWorkspacePermissions(permissions: WorkspacePermissionsConfig): string {
+  const filesystem = permissions.filesystem;
+  const git = permissions.git;
+  const agent = permissions.agent;
+  const command = permissions.command;
+  const artifact = permissions.artifact;
+
+  return [
+    `filesystem: read=${filesystem.read} write=${filesystem.write} copy=${filesystem.copy} move=${filesystem.move} delete=${filesystem.delete}`,
+    `git:        read=${git.read} stage=${git.stage} commit=${git.commit}`,
+    `agent:      plan=${agent.plan} build=${agent.build}`,
+    `command:    profiles=${command.profiles} arbitrary=${command.arbitrary}`,
+    `artifact:   read=${artifact.read} upload=${artifact.upload}`,
+  ].join("\n");
 }

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../../src/config/schema.js";
 import { WorkspaceManager } from "../../src/core/workspace/index.js";
 import { GitService } from "../../src/services/git/git-service.js";
+import { workspacePermissions } from "../helpers/permissions.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
 const state = vi.hoisted(() => ({
@@ -48,15 +49,12 @@ describe("GitService safe.directory", () => {
     state.root = root;
 
     const config = parseConfig({
-      version: 4,
+      version: 5,
       workspaces: [
         {
           id: "test",
           path: root,
-          permissions: {
-            filesystem: { read: "allow", write: "deny" },
-            git: { read: "allow" },
-          },
+          permissions: workspacePermissions(),
         },
       ],
     });
