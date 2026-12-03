@@ -348,11 +348,11 @@ stat(workspaceId, { path, includeHash? })
 
 ### ADR-012: Read-Only Git + Empty Attribute Source
 
-**Decision**: Implement only status/diff/log; fixed arguments, sanitized env, `--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=all`, `--attr-source=<empty-tree>`; the workspace must be the exact repository root.
+**Decision**: Implement only status/diff/log; fixed arguments, sanitized env, `--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=all`, `--attr-source=<empty-tree>`, and `-c safe.directory=<canonical workspace root>`; the workspace must be the exact repository root.
 
-**Rationale**: Clean filters configured in the repository can execute commands during status/diff; an empty attribute source blocks such filters. Exact root matching prevents operating on a parent repository.
+**Rationale**: Clean filters configured in the repository can execute commands during status/diff; an empty attribute source blocks such filters. Exact root matching prevents operating on a parent repository. The per-workspace `safe.directory` entry supports repositories whose `.git` was created by another local account (for example a sandbox) without trusting arbitrary paths or reading global Git config.
 
-**Consequences**: eol/working-tree-encoding/diff attributes are disabled; diffs may show raw bytes; Git versions/configuration/child-process cleanup remain residual risks.
+**Consequences**: eol/working-tree-encoding/diff attributes are disabled; diffs may show raw bytes; Git versions/configuration/child-process cleanup remain residual risks; the registered root's ownership is trusted by the explicit `safe.directory` entry.
 
 ### ADR-013: Static Workspace Permissions; Per-Operation Approval Still Unimplemented
 

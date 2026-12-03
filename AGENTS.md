@@ -211,6 +211,7 @@ Notes:
 - Git is read-only: do not execute push/pull/fetch/reset/clean/checkout/stage; do not enable network operations.
 - The Git environment must be sanitized; do not inherit `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_*`, `GIT_EXTERNAL_DIFF`, etc.
 - Git commands must include `--literal-pathspecs`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=all`, and an empty attribute source; do not remove this hardening to "fix" attribute/line-ending differences.
+- Git commands must pass `-c safe.directory=<canonical workspace root>` for the registered root; do not widen it to `*` or read global Git config.
 - Do not use `shell: true`, `eval`, string-concatenated commands, or dynamic `require`/`import` of user input.
 - Do not log request bodies, request headers, tokens, or raw HTTP; `tunnel-client`'s raw HTTP log (`--log.http-raw-unsafe`) may contain PII/secrets and must stay off.
 - Do not commit `tunnel-client.exe`, `cloudflared.exe`, `.env`, `.npmrc` containing credentials, certificates, private keys, or any real credentials. The project-root `.npmrc` may only pin the public registry and must not contain a token. `.gitignore` covers common items, but manual inspection is still required.

@@ -756,6 +756,7 @@ Output:
 Behavior/limits:
 
 - The workspace must be the **exact root** of the Git repository; if a repository subdirectory is registered, returns `GIT_ROOT_MISMATCH` and never operates on the parent repository.
+- Every Git command passes `-c safe.directory=<canonical workspace root>`, so a repository whose `.git` was created by another local account (for example a sandbox) still works; the user's global Git config is not read.
 - If `.git` is a symlink/junction, returns `GIT_ROOT_MISMATCH`.
 - Uses `git status --porcelain=v1 -z --branch --untracked-files=normal --ignore-submodules=all`.
 - `branch` may be `HEAD` (detached) or the branch name parsed from `No commits yet on <branch>`.

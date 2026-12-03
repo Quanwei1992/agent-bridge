@@ -161,6 +161,7 @@ Therefore: **path validation is not a complete isolation boundary**. Genuine hig
 
 - Only `git_status`, `git_diff`, and `git_log` are implemented; there is no push/pull/fetch/reset/clean/checkout/stage.
 - The workspace must be the **exact root** of the repository: the realpath of `git -C <root> rev-parse --show-toplevel` must equal the workspace canonical root (case-insensitive on Windows). A subdirectory returns `GIT_ROOT_MISMATCH` and never operates on the parent repository.
+- Every Git command passes `-c safe.directory=<canonical workspace root>`. This lets a registered workspace whose `.git` was created by another local account (for example a sandbox) work without reading the user's global Git config. The value is the revalidated canonical root, never `*`.
 - If `.git` is a symlink/junction, `GIT_ROOT_MISMATCH` is returned.
 - Only `spawn("git", args)` is used, with `shell: false` and fixed argument arrays; paths go after `--`.
 - There are no arbitrary Git command arguments; user paths are only literal pathspecs.
@@ -202,6 +203,7 @@ Empty-tree OID: SHA-1 repositories use `4b825dc642cb6eb9a060e54bf8d69288fbee4904
 
 - Git versions, repository configuration, and platform behavior may have uncovered differences; hardening is not formal verification.
 - Timeout only `SIGKILL`s the Git child process; filters/child processes spawned by Git may be left behind in extreme cases (Phase 1 has disabled filters, but Git's own implementation may still spawn child processes). There is no Windows Job Object/POSIX process-group cleanup.
+- `safe.directory` trusts the registered workspace root's ownership. If an attacker can replace that root with a malicious repository despite the canonical revalidation, Git's ownership check will not block it; the remaining Git hardening still applies.
 - There is no OS sandbox; the Git binary itself and its dependencies still run with the current user's permissions.
 - Repository content may contain prompt injection; reading diffs/logs does not execute content, but a remote Agent may be induced to do so.
 - Remote URLs are not returned; however, `.git/config` itself is blocked and cannot be read through file tools.

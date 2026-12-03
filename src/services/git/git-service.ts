@@ -461,7 +461,13 @@ export class GitService {
     maxErrorBytes = 64 * 1024,
     stdin?: Buffer,
   ): Promise<RunCommandResult> {
-    const commandArgs = ["-C", workspace.root, ...args];
+    // Git rejects repositories whose .git is owned by another local account
+    // (for example a sandbox-created workspace). The workspace root is
+    // explicitly registered and revalidated before every operation, so trust
+    // only that canonical root instead of reading the user's global config.
+    const safeDirectory =
+      process.platform === "win32" ? workspace.root.replaceAll("\\", "/") : workspace.root;
+    const commandArgs = ["-c", `safe.directory=${safeDirectory}`, "-C", workspace.root, ...args];
 
     try {
       return await runCommand("git", commandArgs, {
