@@ -1,0 +1,35 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+coverage/
+*.tsbuildinfo
+
+# Logs and local runtime files
+*.log
+.env
+.env.*
+
+# Local credentials / package-manager auth
+.npmrc
+.yarnrc
+.yarnrc.yml
+*.pem
+*.key
+
+# The repository-level .npmrc only pins the public registry; never add credentials.
+!/.npmrc
+
+# Tunnel client binaries downloaded from releases
+tunnel-client
+tunnel-client.exe
+cloudflared
+cloudflared.exe
+tunnel-client-*.zip
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
