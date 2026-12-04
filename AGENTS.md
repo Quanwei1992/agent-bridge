@@ -94,6 +94,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/tunnel/resolve.ts` | Resolve default `tunnel-client` to bundled/data-dir/PATH |
 | `src/tunnel/manager.ts` | Live tunnel-client start/stop/apply; failed tunnel does not stop the local server |
 | `installer/` | Inno Setup script, build script, `agb.cmd`; bundles Node 22 and official tunnel-client |
+| `.github/workflows/installer.yml` | GitHub Actions Windows installer build: manual dispatch, `v*` tag release, checksum artifact |
 | `src/services/git/git-service.ts` | Read-only Git status/diff/log/show/branch list, ref/OID validation, repository root validation, Git hardening |
 | `src/services/process/run.ts` | Fixed commands/arguments, no shell, timeout and output limits; used only by Git |
 | `src/services/process/probe.ts` | `execFile` fixed-command probing for `doctor` |

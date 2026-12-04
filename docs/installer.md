@@ -1,6 +1,6 @@
 # Windows Installer (v0.8.0)
 
-**Status: ⚠️ Scripts implemented and partially exercised (staging, production dependencies, Node/tunnel-client execution checks); the final Inno Setup compile and clean-VM install still need a machine with Inno Setup 6 and network access (or local license/binary overrides).** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
+**Status: ⚠️ Scripts implemented and partially exercised (staging, production dependencies, Node/tunnel-client execution checks); the final Inno Setup compile and clean-VM install still need a machine with Inno Setup 6 and network access (or local license/binary overrides). A GitHub Actions workflow is included but has not been executed in this repository yet.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
 
 ## 1. Scope
 
@@ -50,6 +50,15 @@ build\installer\AgentBridgeSetup-0.8.0-x64.exe
 
 The script prints the setup SHA-256.
 
+### 2.1 GitHub Actions
+
+`.github/workflows/installer.yml` runs the same build on a `windows-latest` runner:
+
+- **Manual run** (`workflow_dispatch` from the Actions tab): runs `bun run check`, builds the setup, and uploads it with `SHA256SUMS.txt` as a workflow artifact.
+- **Tag push** (`v*`): does the same after requiring the tag to match the `package.json` version, then attaches both files to a GitHub Release.
+
+The workflow pins Bun 1.3.10 and installs Inno Setup 6 with Chocolatey when the runner image does not provide it. Node/tunnel-client downloads and SHA-256 verification remain in `installer/build.ps1`. The output is still unsigned, and a successful CI build is not a clean-machine install test.
+
 ## 3. First Run
 
 1. The installer writes a default v6 `config.json` only when the target config does not already exist. It runs the bundled Node with `dist/index.js init` and checks the exit code.
@@ -71,6 +80,7 @@ The runtime key is entered only in the Setup page, is stored in the plaintext lo
 | Item | Status |
 | --- | --- |
 | Installer scripts and payload layout | ⚠️ Partial run: staging, production dependency install, and Node/tunnel-client `--version` checks passed with local binaries; Inno Setup 6 was not installed, so no setup EXE was produced |
+| GitHub Actions installer build | ⚠️ Workflow added; not yet executed in this repository |
 | Node and tunnel-client checksum verification | ⚠️ Script implemented; release downloads could not be exercised because the environment proxy returns 407 |
 | Tray build/tests | ✅ | Alternate-output `dotnet build` 0 warnings/errors; `dotnet vstest` 24/24 passed. Default `bin\Release\net48` was locked by a pre-existing tray process during this run. |
 | Clean Windows install without Node/tunnel-client | ❌ Not yet executed |

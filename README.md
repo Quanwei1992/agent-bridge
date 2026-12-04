@@ -149,6 +149,8 @@ bun run installer
 # build\installer\AgentBridgeSetup-0.8.0-x64.exe
 ```
 
+GitHub Actions can also build it: run the **Windows installer** workflow manually from the Actions tab, or push a `v*` tag to build and attach the installer plus `SHA256SUMS.txt` to a GitHub Release. CI runs the same `installer/build.ps1` on a `windows-latest` runner and does not sign the output.
+
 The installer is unsigned; SmartScreen may warn on first run. It does not auto-update or install a Windows service. See [`docs/installer.md`](docs/installer.md).
 
 ### 3.2 Source install
