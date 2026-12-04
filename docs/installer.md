@@ -1,6 +1,6 @@
 # Windows Installer (v0.8.0)
 
-**Status: ✅ Locally built and silently installed to a temporary per-user directory; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual. The GitHub Actions workflow is included but not yet executed.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
+**Status: ✅ Locally built and silently installed to a temporary per-user directory; ✅ GitHub Actions built the installer and uploaded it as an artifact on 2026-12-04; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
 
 ## 1. Scope
 
@@ -55,7 +55,7 @@ The script prints the setup SHA-256.
 
 `.github/workflows/installer.yml` runs the same build on a `windows-latest` runner:
 
-- **Manual run** (`workflow_dispatch` from the Actions tab): runs `bun run check`, builds the setup, and uploads it with `SHA256SUMS.txt` as a workflow artifact.
+- **Manual run** (`workflow_dispatch` from the Actions tab): runs `bun run build` and `bun run check`, builds the setup, and uploads it with `SHA256SUMS.txt` as a workflow artifact.
 - **Tag push** (`v*`): does the same after requiring the tag to match the `package.json` version, then attaches both files to a GitHub Release.
 
 The workflow pins Bun 1.3.10 and installs Inno Setup 6 with Chocolatey when the runner image does not provide it. Node/tunnel-client downloads and SHA-256 verification remain in `installer/build.ps1`. The output is still unsigned, and a successful CI build is not a clean-machine install test.
@@ -82,7 +82,7 @@ The runtime key is entered only in the Setup page, is stored in the plaintext lo
 | --- | --- |
 | Installer compile | ✅ Inno Setup 6.7.4 built `build\installer\AgentBridgeSetup-0.8.0-x64.exe`, 48,950,795 bytes; SHA-256 `8ac6ef70f8bb9aed4852e01022bcec1266530ce7aafc32e8e5a5e02601056cd9` |
 | Silent per-user install | ✅ Installed to a temporary directory with `AGENT_BRIDGE_HOME`/port overrides; installed Node 22.19.0, tunnel-client 0.0.22, cloudflared 2026.10.2; config created; payload `start --local --control-stdio` returned version 0.8.0, `/health` 200, `/ui` 200, shutdown exit 0 |
-| GitHub Actions installer build | ⚠️ Workflow added; not yet executed in this repository |
+| GitHub Actions installer build | ✅ Run 47301324434 (2026-12-04, commit `64b0c60`) completed successfully; uploaded the `AgentBridgeSetup-0.8.0-x64` artifact (48,118,792 bytes) with `SHA256SUMS.txt`; output remains unsigned |
 | Node and tunnel-client integrity | ⚠️ Node ZIP and tunnel-client ZIP SHA-256 were verified manually against official sums; the build's own download path could not be exercised because the environment proxy returns 407 |
 | Tray build/tests | ✅ `dotnet build` 0 warnings/errors; `dotnet vstest` 24/24 passed |
 | Clean Windows install without Node/tunnel-client | ❌ Not yet executed (payload contains both; temporary install used this machine) |

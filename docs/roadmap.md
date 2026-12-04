@@ -12,7 +12,7 @@ This document distinguishes **implemented and verified**, **documented but unver
 | Setup UI | Tunnel ID/runtime key/proxy, workspace path/preset, OpenCode Agent, Desktop Handoff; runtime key write-only |
 | Live reload | New `BridgeServices` graph and MCP handler swap; HTTP listener/UI token stable; `BRIDGE_BUSY` guard for active tasks |
 | Tunnel manager | Live stop/start/apply; bad credentials keep local UI/health available; bundled client resolution |
-| Verification | Typecheck/lint/Vitest/build pass; installer built and silently installed to a temporary directory with `/health`/`/ui` smoke; clean-VM install, uninstall data preservation, and real Tunnel/ChatGPT remain unverified |
+| Verification | Typecheck/lint/Vitest/build pass; installer built locally and in GitHub Actions, and silently installed to a temporary directory with `/health`/`/ui` smoke; clean-VM install, uninstall data preservation, and real Tunnel/ChatGPT remain unverified |
 
 
 
