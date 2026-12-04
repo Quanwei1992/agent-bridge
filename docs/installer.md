@@ -1,6 +1,6 @@
 # Windows Installer (v0.8.0)
 
-**Status: ✅ Locally built and silently installed to a temporary per-user directory; ✅ GitHub Actions built the installer and uploaded it as an artifact on 2026-12-04; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
+**Status: ✅ Locally built and silently installed to a temporary per-user directory; ✅ GitHub Actions built the installer and published the `v0.8.0` GitHub Release on 2026-12-04; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
 
 ## 1. Scope
 
@@ -82,7 +82,7 @@ The runtime key is entered only in the Setup page, is stored in the plaintext lo
 | --- | --- |
 | Installer compile | ✅ Inno Setup 6.7.4 built `build\installer\AgentBridgeSetup-0.8.0-x64.exe`, 48,950,795 bytes; SHA-256 `8ac6ef70f8bb9aed4852e01022bcec1266530ce7aafc32e8e5a5e02601056cd9` |
 | Silent per-user install | ✅ Installed to a temporary directory with `AGENT_BRIDGE_HOME`/port overrides; installed Node 22.19.0, tunnel-client 0.0.22, cloudflared 2026.10.2; config created; payload `start --local --control-stdio` returned version 0.8.0, `/health` 200, `/ui` 200, shutdown exit 0 |
-| GitHub Actions installer build | ✅ Run 47301324434 (2026-12-04, commit `64b0c60`) completed successfully; uploaded the `AgentBridgeSetup-0.8.0-x64` artifact (48,118,792 bytes) with `SHA256SUMS.txt`; output remains unsigned |
+| GitHub Actions installer build | ✅ Run 47301324434 (manual artifact) and run 47306130740 (`v0.8.0` release) completed; the release contains `AgentBridgeSetup-0.8.0-x64.exe` (48,951,802 bytes; GitHub asset digest `sha256:47522137a04935ef4255b159cdf58e5ce58d6b54bff9c502688bb394e072d080`) and `SHA256SUMS.txt`; output remains unsigned |
 | Node and tunnel-client integrity | ⚠️ Node ZIP and tunnel-client ZIP SHA-256 were verified manually against official sums; the build's own download path could not be exercised because the environment proxy returns 407 |
 | Tray build/tests | ✅ `dotnet build` 0 warnings/errors; `dotnet vstest` 24/24 passed |
 | Clean Windows install without Node/tunnel-client | ❌ Not yet executed (payload contains both; temporary install used this machine) |
