@@ -182,7 +182,7 @@ Verification date: 2026-12-03. Environment: Windows, Node 22.19.0, `opencode-cli
 | Session native id privacy | ✅ Tests assert `ses_` never appears in summaries/info/messages |
 | Native `--session` argument selection | ✅ Unit tests assert `--session` for managed tasks and `--archived` for one-off tasks |
 | Real Desktop 2.4.4 discovery/probe | ✅ Real local probe: available, `queuedInput: supported`, composer draft/navigation confirmation unsupported |
-| Real Desktop native create/queue/read API | ✅ Temporary native sessions were created, queued with `resume:false`, inspected, and deleted; no model inference |
+| Real Desktop native create/queue/read API | ✅ Full local MCP E2E: 33 tools, native session created, `resume:false` queue item with `delivery:"queue"`, inbox count 1, no assistant messages after 3s, idempotent replay, prompt absent from metadata/logs, session deleted; no model inference |
 | Real Desktop UI handoff / navigation confirmation | ❌ Not executed; source-verified deep link only |
 | Real OpenCode native session resume | ❌ Unverified; no real resumable `--session` run was executed |
 | Real OpenCode build task through the current approval flow | ❌ Not repeated; only the fake-process approval path is verified |

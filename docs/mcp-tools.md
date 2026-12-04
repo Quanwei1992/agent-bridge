@@ -1889,6 +1889,7 @@ Common result semantics:
 - `agent_native_session_open` returns `navigationRequested` and `desktopOpened` separately. `desktopOpened` is `false` on 2.4.4 because no acknowledgement exists.
 - `agent_native_session_set_draft` with an existing session returns `writeMode: "queued_input"` and `draftWritten: false`; OpenCode 2.4.4 has no composer-draft API. The queue can be sent/removed/reordered in Desktop, but not edited in place.
 - `agent_native_session_handoff` defaults to `native_queue` and returns `status: "partially_completed"` when navigation is requested but unconfirmed. The content is not promised to be in the composer.
+- `agent_native_session_info.status` follows the OpenCode timing fields: a session with creation timing but no `busy` time has never run and is reported as `idle`; `unknown` is used only when the response contains no session timing at all.
 - The `desktop_draft` strategy is opt-in (`allowComposerDraftLink=true`), creates a new draft tab rather than a native session, and puts the full prompt in a deep-link URL; Desktop/OS logging may retain it.
 - File fallback writes `.agent-bridge/handoffs/<handoffId>.md` only when `filesystem.write=allow` and `desktop.draft` permits it. It is a file, not a Desktop draft.
 

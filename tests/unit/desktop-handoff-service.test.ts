@@ -319,6 +319,30 @@ describe("DesktopHandoffService", () => {
     expect(info.executionTriggered).toBe(false);
   });
 
+  it("reports a never-run native session as idle and untimed data as unknown", async () => {
+    const h = await harness();
+    const created = await h.service.createSession({ workspaceId: "demo", title: "Status" });
+    const session = h.gateway.sessions.get(created.nativeSessionId);
+    if (session === undefined) throw new Error("fake session was not created");
+
+    h.gateway.sessions.set(created.nativeSessionId, {
+      ...session,
+      time: { created: 1, updated: 2 },
+    });
+    const idle = await h.service.info({
+      workspaceId: "demo",
+      nativeSessionId: created.nativeSessionId,
+    });
+    expect(idle.status).toBe("idle");
+
+    h.gateway.sessions.set(created.nativeSessionId, { ...session, time: {} });
+    const unknown = await h.service.info({
+      workspaceId: "demo",
+      nativeSessionId: created.nativeSessionId,
+    });
+    expect(unknown.status).toBe("unknown");
+  });
+
   it("reports navigation as requested but not confirmed", async () => {
     const h = await harness();
     const created = await h.service.createSession({ workspaceId: "demo", title: "Open" });

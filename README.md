@@ -360,12 +360,13 @@ Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
 - `bun run lint`: passed, 143 files checked
-- `bun run test`: passed, 44 test files / 432 tests
+- `bun run test`: passed, 44 test files / 433 tests
 - `bun run build`: passed
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified
 - Desktop Handoff is covered by unit tests plus a real local HTTP integration test with a fake OpenCode service; native create/queue/read/OpenAPI probe and Basic auth are verified.
+- A real local MCP E2E against OpenCode Desktop 2.4.4 (temporary config/workspace) returned **58/58 checks**: 33 tools, native session created, `resume:false` queue item with `delivery:"queue"`, inbox count 1, no assistant messages after 3 seconds, idempotent replay without a second queue item, prompt text absent from handoff metadata/logs, and test session deleted via the public API. `openInDesktop` was `false` to avoid stealing focus.
 - A real local probe against OpenCode Desktop 2.4.4 returned: server available, `queuedInput: supported`, `composerDraftExistingSession: unsupported`, `desktopOpenConfirmed: unsupported`. The **real Desktop UI** and navigation confirmation are not verified.
 
 Tool schema JSON is larger than v0.4.0; the earlier 35 KB target is not met. Feature tools are gated: six Bridge session tools require the Agent, six Desktop Handoff tools require `agents.opencode.desktop.enabled`.
@@ -378,7 +379,7 @@ Unverified:
 - Independent security review
 - A real OpenCode build task through the current approval flow (approval is covered by unit/integration tests with a fake process)
 - Real OpenCode native `--session` resume for managed sessions (argument selection is unit-tested; no real resumable session has been exercised)
-- Real OpenCode Desktop 2.4.4 manual acceptance of `agent_native_session_handoff` / `agent_native_session_open` (source-verified deep links; not executed against the running desktop in this change)
+- Real OpenCode Desktop 2.4.4 manual UI acceptance of `agent_native_session_open` / visible `agent_native_session_handoff` (the API handoff was exercised locally, but the deep link and visible UI were not; source-verified deep links only)
 - Composer draft write for an existing native session and confirmed Desktop navigation (no public 2.4.4 API)
 
 Do not mark online paths that have not actually been executed as "connected".

@@ -173,7 +173,7 @@ Notes:
 - Biome only checks files configured in `biome.json` (TS/JSON, etc.), **not Markdown**. Do not use `bun run lint` as documentation validation.
 - `bun run check` does not include the build; when changes affect release/runtime artifacts, run `bun run build` as well.
 - Tests must actually run. Do not fabricate test passes, tunnel connectivity, or successful ChatGPT calls.
-- Current baseline (2026-12-04, v0.5.0): `bun run typecheck`, `bun run lint` (143 files), `bun run test` (44 test files, 432 passing tests), and `bun run build` all pass.
+- Current baseline (2026-12-04, v0.5.0): `bun run typecheck`, `bun run lint` (143 files), `bun run test` (44 test files, 433 passing tests), and `bun run build` all pass.
 - `bun.lock` must stay on the public `https://registry.npmjs.org/`; the project-root `.npmrc` only pins the registry and contains no credentials. Do not switch back to a corporate registry.
 - Use only `tests/helpers/temp.ts` for temporary directories; do not use PowerShell recursive deletion.
 

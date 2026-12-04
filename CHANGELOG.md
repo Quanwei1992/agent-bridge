@@ -21,6 +21,7 @@ All notable changes to Agent Bridge are documented here.
 
 - Tool surface: **27 default**, **33 with the Agent or Desktop Handoff**, **39 with both**.
 - Version bumped to 0.5.0; configuration version is 6.
+- Native session status now reports a never-run session with creation timing as `idle`; `unknown` is reserved for responses with no session timing.
 
 ### Limitations
 

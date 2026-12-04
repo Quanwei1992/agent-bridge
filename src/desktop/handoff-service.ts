@@ -141,7 +141,11 @@ function sessionIsBusy(session: NativeSessionInfo): boolean {
 
 function sessionStatus(session: NativeSessionInfo): "idle" | "busy" | "retry" | "unknown" {
   if (session.outcome !== undefined) return "idle";
-  if (session.time.busy === undefined) return "unknown";
+  // OpenCode 2.4.4 omits busy/idle until a session has run; a session with
+  // creation timing and no busy time has never started, so it is idle.
+  if (session.time.busy === undefined) {
+    return session.time.created === undefined ? "unknown" : "idle";
+  }
   return sessionIsBusy(session) ? "busy" : "idle";
 }
 
