@@ -472,8 +472,7 @@ export async function handleUiRpc(
       ok: false,
       error: {
         code: "UI_UNAUTHORIZED",
-        message:
-          "UI token is missing or invalid. Reopen the URL printed by agent-bridge start.",
+        message: "UI token is missing or invalid. Reopen the URL printed by agent-bridge start.",
       },
     });
     return;

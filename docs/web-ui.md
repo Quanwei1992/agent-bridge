@@ -1,10 +1,10 @@
-# Local Web UI (v0.6.0)
+# Local Web UI (v0.7.0)
 
-**Status: ✅ Implemented and locally verified** (v0.6.0, 2026-12-04, Windows, Bun 1.3.10 reporting Node 24.3.0). The UI is a **limited Phase 4 early slice**: local approvals, read-only monitoring, and workspace registration/permission administration. It is **not** an audit system, a multi-user console, or a complete Phase 4 approval UI.
+**Status: ✅ Implemented and locally verified** (v0.6.0 UI, carried into v0.7.0; 2026-12-04, Windows, Bun 1.3.10 reporting Node 24.3.0). The UI is a **limited Phase 4 early slice**: local approvals, read-only monitoring, and workspace registration/permission administration. It is **not** an audit system, a multi-user console, or a complete Phase 4 approval UI. The optional Windows tray in v0.7.0 opens this UI in the default browser; the UI itself is unchanged.
 
 ## 1. Purpose and Scope
 
-`agent-bridge start --ui` serves a local, loopback-only Web UI from the same process and port as the MCP service:
+`agent-bridge start` serves a local, loopback-only Web UI from the same process and port as the MCP service (use `--no-ui` to disable it):
 
 ```text
 http://127.0.0.1:8765/ui/
@@ -34,9 +34,12 @@ Explicit non-goals in this slice:
 ## 2. Starting and Stopping
 
 ```powershell
-agb start --ui             # MCP + optional tunnel + local UI
-agb start --local --ui     # MCP + local UI only
+agb start                  # MCP + optional tunnel + local UI (default)
+agb start --local          # MCP + local UI, no tunnel
+agb start --no-ui          # disable the local UI
 ```
+
+On Windows, the optional tray (`docs/windows-tray.md`) starts `agent-bridge start --ui --control-stdio` and opens this UI via **Open UI** in the default browser. The tray receives the per-start token over a private stdin/stdout pipe; it does not change the UI token rules below.
 
 The startup output includes a one-time UI URL:
 
@@ -48,7 +51,7 @@ The token is generated for each process start with 32 random bytes (base64url). 
 
 This is **not** the `Tunnel UI` line printed by `tunnel-client` (a different local diagnostic page on a random port).
 
-Without `--ui`, `/ui` and `/api` remain `404` and the HTTP surface is unchanged.
+With `--no-ui`, `/ui` and `/api` remain `404` and the HTTP surface is unchanged.
 
 ## 3. Security Model
 

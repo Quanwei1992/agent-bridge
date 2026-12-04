@@ -120,10 +120,10 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.6.0
+Agent Bridge 0.7.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
-  UI:     http://127.0.0.1:8765/ui/#token=...   # only with --ui
+  UI:     http://127.0.0.1:8765/ui/#token=...   # served by default; --no-ui disables
   Tunnel: running (tunnel-client running)
   Tunnel UI: http://127.0.0.1:<random port>/ui
 ```

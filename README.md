@@ -4,11 +4,22 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.6.0**. Adds a **local Web UI** (limited Phase 4 early slice): a loopback-only approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration. Configuration remains **v6**; the UI is enabled per start with `agb start --ui` and adds no MCP tools. The previous **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
+> Current version: **0.7.0**. Adds an optional **Windows tray** (C# WinForms, .NET Framework 4.8) that starts/stops the headless Bridge, opens the existing local Web UI from the notification area, shows tunnel health, and can start at login. It adds **no MCP tools and no configuration fields**. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
 
-## 0. What Is New in 0.6.0
+## 0. What Is New in 0.7.0
 
-- **Local Web UI**: `agb start --ui` serves `/ui` from the same loopback process and port as `/mcp` and `/health`.
+- **Optional Windows tray**: `AgentBridgeTray.exe` runs as a per-user notification-area app and supervises `agent-bridge start --ui --control-stdio`.
+- **Tray menu**: Open UI, status, start, stop, restart, start at login, settings, last error, exit.
+- **Per-start UI access**: the tray receives the local UI URL/token over a private stdin/stdout control channel and opens it in the default browser. The token is not written to the tray settings, registry, or logs.
+- **Process-tree cleanup**: a Windows Job Object with `KILL_ON_JOB_CLOSE` prevents orphaned Bridge/tunnel/Agent processes if the tray exits or crashes; normal Stop uses the graceful control channel first.
+- **No configuration change**: configuration remains **v6**; the tray stores only its own `node.exe`/`dist/index.js` paths and optional data home under `%APPDATA%\AgentBridgeTray`.
+- **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
+- The tray does **not** add an installer, code signing, auto-update, an embedded browser, approval badges, or a Windows service.
+- See [`docs/windows-tray.md`](docs/windows-tray.md) for the protocol, security boundaries, build flow, and verification evidence.
+
+## 0.1 What Was New in 0.6.0
+
+- **Local Web UI**: `agb start` serves `/ui` from the same loopback process and port as `/mcp` and `/health` by default; `--no-ui` disables it.
 - **Approvals center**: pending/approved/denied/expired/used lists, details, TTL countdown, **Approve once** and **Deny**. The existing one-shot/TTL/paramsHash semantics are unchanged.
 - **Monitoring**: health/tunnel/runtime, workspaces and v6 permissions, task output/logs/result, and Bridge session messages.
 - **Workspace administration**: create, rename, change path, delete registration, choose a preset, and edit the full v6 permission matrix from the UI. Changes are saved to `config.json` and applied immediately to subsequent operations via `WorkspaceManager.applyConfig()`; no restart is required. Deletion never deletes files and is blocked while active tasks or non-closed sessions exist.
@@ -19,7 +30,7 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
 - See [`docs/web-ui.md`](docs/web-ui.md) for the API, threat model, build flow, and verification evidence.
 
-## 0.1 What Was New in 0.5.0
+## 0.2 What Was New in 0.5.0
 
 - **Desktop Handoff (partial)**: six tools — `agent_desktop_status`, `agent_native_session_create`, `agent_native_session_set_draft`, `agent_native_session_open`, `agent_native_session_info`, `agent_native_session_handoff`.
 - **Tool counts**: **27 default**, **33 with the Agent or Desktop Handoff enabled**, **39 with both**.
@@ -40,7 +51,7 @@ OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep
 - `desktop_draft` is opt-in (`agents.opencode.desktop.allowComposerDraftLink=true`) and creates a **new draft tab**, not a native session with a title. Full prompt content enters a URL and may be retained by Desktop/OS logging; it is disabled by default.
 - The complete "native session + title + composer content + edit + confirmed open" flow requires an OpenCode upstream API or a Desktop extension. Do not describe it as implemented.
 
-## 0.2 What Was New in 0.4.0
+## 0.3 What Was New in 0.4.0
 
 - **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
 - **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
@@ -209,7 +220,7 @@ agb approvals deny apr_<uuid>
 
 Then retry the same operation with `approvalId=apr_<uuid>`. The approval is one-shot and is consumed only when the parameters hash matches. The default TTL is 300 seconds; configure `approvals.ttlSeconds` (30–3600) and `approvals.enabled`.
 
-With `agb start --ui`, the same pending approvals can be reviewed in the local Web UI and approved or denied there. The UI calls the same `ApprovalService`; it does not change the one-shot/TTL/hash rules.
+With the local Web UI (served by default), the same pending approvals can be reviewed and approved or denied there. The UI calls the same `ApprovalService`; it does not change the one-shot/TTL/hash rules.
 
 Approvals are stored as plaintext JSON under the Agent Bridge data directory (`<dataDir>/approvals`). They are not encrypted, are not an audit system, and a same-user process — including an unsandboxed Agent — could read or tamper with them. Treat the approval id as a local bearer secret and do not paste it into shared documents.
 
@@ -222,25 +233,38 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.6.0
+Agent Bridge 0.7.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
+  UI:     http://127.0.0.1:8765/ui/#token=…
   Tunnel: running
   Tunnel UI: http://127.0.0.1:<random port>/ui
 
 Press Ctrl+C to stop.
 ```
 
-`agb start` starts both the local MCP service and the configured `tunnel-client`. Local-only use:
+`agb start` starts both the local MCP service and the configured `tunnel-client`. The local Web UI is served by default. Local-only use:
 
 ```powershell
 agb start --local
-agb start --local --ui
+agb start --local --no-ui
 ```
 
-`--ui` adds the local Web UI at `http://127.0.0.1:<port>/ui/#token=…`. The token fragment is consumed once by the browser and removed from the visible URL. Without `--ui`, `/ui` and `/api` return `404`.
+The UI URL is `http://127.0.0.1:<port>/ui/#token=…`. The token fragment is consumed once by the browser and removed from the visible URL. `--no-ui` disables `/ui` and `/api` (they return `404`); `--ui` is accepted as an explicit default. The token is not written to config or logs; normal `start` prints it only in the startup URL, while the tray receives it over the private control pipe.
 
-The `Tunnel UI` printed above is the tunnel-client's own diagnostic page; it is unrelated to the Agent Bridge `UI` page served by `--ui` on Bridge's own port.
+The `Tunnel UI` printed above is the tunnel-client's own diagnostic page; it is unrelated to the Agent Bridge `UI` page served by default on Bridge's own port.
+
+### 6.1 Optional Windows Tray
+
+Windows users can run the optional tray companion instead of leaving a terminal open. It starts the same headless Bridge with `--ui --control-stdio`, opens the existing local UI in the default browser, and can stop/restart the process from the notification area.
+
+```powershell
+bun run build
+bun run tray:build
+desktop\windows-tray\bin\Release\net48\AgentBridgeTray.exe
+```
+
+The tray requires .NET Framework 4.8 (included with Windows 10/11) and Node.js on PATH, or paths selected in **Settings**. It is unsigned and has no installer or auto-update yet; **Start at login** is opt-in and per-user. It never starts `tunnel-client` or OpenCode directly, never stores the UI token, and does not expose the UI through the Tunnel. See [`docs/windows-tray.md`](docs/windows-tray.md).
 
 Check status:
 
@@ -365,7 +389,8 @@ the architecture, then list its messages and close it when idle.
 - Remote MCP input and workspace content are untrusted. Path validation is not an OS sandbox; TOCTOU and hard-link risks remain.
 - ChangeSets are not database transactions; rollback and startup recovery are best effort. If rollback fails, the journal is left for recovery and `ROLLBACK_FAILED` is returned.
 - File deletion is a soft delete to local trash, not secure erasure. The trash may contain sensitive content and is not automatically purged.
-- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature or audit log. The v0.6.0 Web UI provides a limited local approval center, not an audit or multi-user console. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
+- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature or audit log. The v0.7.0 Web UI provides a limited local approval center, not an audit or multi-user console. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
+- The Windows tray is an unsigned per-user companion; it has no installer, code signing, auto-update, or embedded browser. It holds the UI token in memory and hands it to the default browser, so browser history/same-user processes remain residual exposure. It cannot attach to a manually started Bridge or recover that instance's token. The tray does not add an OS sandbox or multi-user isolation.
 - The Agent runs with the current user's permissions and may read files outside the workspace. `plan` restricts OpenCode tools, not OS access. `build` is local code execution.
 - **Tasks and sessions are persisted as plaintext local files.** Task metadata/results/logs may contain model output, file content, or prompt fragments; prompts themselves are not stored. The native `ses_` session id is persisted internally. Same-user processes can read these files. There is no audit log or encryption.
 - Restart recovery marks active tasks `interrupted`; it never retries a task with side effects. `maxTasks`/retention only evict in-memory records; task/session directories are not pruned automatically.
@@ -380,9 +405,12 @@ the architecture, then list its messages and close it when idle.
 Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
-- `bun run lint`: passed, 171 files checked
-- `bun run test`: passed, 47 test files / 446 tests
+- `bun run lint`: passed, 174 files checked
+- `bun run test`: passed, 49 test files / 454 tests
 - `bun run build`: passed (server + `dist/web` Vite bundle)
+- `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors
+- `dotnet test desktop/windows-tray/tests/AgentBridgeTray.Tests/AgentBridgeTray.Tests.csproj -c Release`: passed, 18 tests
+- Process-level Windows tray smoke: started the tray with a temporary data home/port, `/health` returned `agent-bridge 0.7.0`, and force-closing the tray removed the child process and health endpoint via the Job Object. **The tray menu items were not clicked through in automated verification.**
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified

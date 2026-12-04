@@ -1,12 +1,12 @@
-# Security Model (v0.6.0)
+# Security Model (v0.7.0)
 
-Agent Bridge v0.6.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, can run a local OpenCode Agent, can hand off native sessions to the running OpenCode Desktop, and can serve a limited local Web UI for approvals, monitoring, and workspace registration/permission administration. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, durable task/session files, non-inference Desktop queue/draft handoff, and an opt-in local approval/monitoring/workspace-admin UI, but **the Agent, Desktop, and UI remain local surfaces without an OS sandbox**.
+Agent Bridge v0.7.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, can run a local OpenCode Agent, can hand off native sessions to the running OpenCode Desktop, can serve a limited local Web UI for approvals, monitoring, and workspace registration/permission administration, and optionally supervises the headless service from a Windows tray. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, durable task/session files, non-inference Desktop queue/draft handoff, an opt-in local approval/monitoring/workspace-admin UI, and a Windows-only tray companion, but **the Agent, Desktop, UI, and tray remain local surfaces without an OS sandbox**.
 
 This is not a production-grade security design and does not constitute a "completely secure" claim. Path validation is not an operating-system sandbox; TOCTOU remains; there is no TLS, multi-user isolation, audit log, complete approval UI, or OS sandbox. OpenCode runs with the current user's permissions, and `build` mode can execute file and shell tools.
 
 ## 1. Assets and Trust Boundaries
 
-| Asset | v0.6.0 status | Description |
+| Asset | v0.7.0 status | Description |
 | --- | --- | --- |
 | Workspace files | Readable; writable/movable/deletable with separate policies | Core asset; contains source code, configuration, and potentially sensitive content |
 | Workspace directory structure | Enumerable | `workspace_tree` / `file_find` / `file_search` |
@@ -21,6 +21,9 @@ This is not a production-grade security design and does not constitute a "comple
 | Session store | Local plaintext files | `<dataDir>/sessions/<ags_uuid>.json`; contains public id, internal native `ses_` id, title, mode, status |
 | Local token | Optional, environment variable | Shared secret; not multi-user authentication |
 | UI token | In-memory per start; URL fragment | Local UI bearer secret; not multi-user authentication; not logged or persisted |
+| Windows tray | Local per-user WinForms companion | Optional supervisor; holds the current UI URL/token in memory and opens the default browser; no listener; no admin |
+| Tray settings | `%APPDATA%\AgentBridgeTray\settings.ini` | `node.exe`/`dist/index.js`/optional data home only; never the token or runtime key |
+| Tray control channel | Private stdin/stdout pipes | Ready line contains the UI token; `shutdown`/EOF control; not a TCP port; never logged by the tray |
 | OpenAI runtime key | Plaintext in `config.json` | `start` passes it to `tunnel-client` via the child-process environment; it does not enter logs/health/MCP output and is not passed to the Agent |
 | Model provider credentials | Managed by OpenCode/user environment | The Agent child process inherits the environment needed by the provider |
 | Service version/platform info | Exposed via the health endpoint | Kept minimal |
@@ -61,6 +64,11 @@ Trust assumptions:
 | UI approval CSRF | A malicious web page attempts a cross-origin POST | Approve a pending destructive operation | No CORS, Origin validation, required custom token header, `application/json` body, no GET mutations | Browser/extension compromise or same-user process can still act; no audit trail |
 | UI content injection | Task output/log text contains HTML/script | Execute script in the local UI | React text rendering, no `dangerouslySetInnerHTML`, CSP `script-src 'self'`; no external assets | A compromised local bundle or browser extension is outside this control |
 | UI static traversal | Request `/ui/../...` or encoded separators | Read files outside `dist/web` | Decode once, reject control chars/backslashes/`..`, containment check, reject symlinks, realpath check | TOCTOU on build assets; the build directory is local and trusted |
+| Tray token leakage | Tray writes the UI URL/token to settings, registry, a log, a tooltip, or an external URL | Local bearer secret disclosure; UI config-admin actions | Token is kept in memory, passed only over the private child pipe and to the validated loopback UI URL; never written to tray settings/logs | Browser history, crash dumps, screen sharing, and same-user process memory remain residual exposure |
+| Tray control-channel spoofing | A same-user process injects text into the Bridge's stdin or reads stdout | Premature shutdown or token disclosure | Pipes are created by the tray parent/child; the tray does not use TCP; the ready line is not logged | A same-user process can already read/inject into processes or files; this is not a new isolation boundary |
+| Tray orphan processes | Tray crashes/exits while Bridge/tunnel/Agent children run | Orphaned local work and resources | Windows Job Object with `KILL_ON_JOB_CLOSE`; graceful `shutdown` first; Job Object fallback | If job assignment fails (for example an existing job restriction), only the child process is killed; residual child cleanup is best effort |
+| Tray autostart tampering | Another same-user process edits the HKCU Run value | Start a different executable at login | Per-user HKCU only, no admin; value is a quoted executable path; menu can remove it | Same-user processes can edit HKCU; there is no signature or integrity check |
+| Tray settings tampering | `settings.ini` points Node/entry at a malicious executable | Arbitrary same-user code execution when the tray starts Bridge | Settings file is user-owned; tray runs `asInvoker`; paths are validated as existing files but not signed | Same-user code execution is already possible; the tray does not add privilege |
 | Malicious workspace content | A file contains prompt injection | Induces the Agent to read/send sensitive content or perform operations | `plan` by default; `agent.plan`/`agent.build` denied by default; only final text/tool names returned; context is data | The model may still be injected; `build` can execute shell commands; no content classification/DLP |
 | Agent over-authorization | Configuring `mode=build` or `agent.build=allow` | OpenCode modifies files, executes shell commands | Explicit policy; optional approval; plan default; documented warnings | Non-interactive `run` auto-approves tools; approval authorizes the task, not each tool; no OS sandbox |
 | Agent approval bypass | Reusing an approval with a different prompt/mode | Run unintended build task | Hash binds workspace/agent/mode/prompt; one-shot/TTL | Same-user approval-store tampering; no signature; no audit |
@@ -313,7 +321,7 @@ Still unresolved:
 
 ### 10.1 Local Web UI
 
-- `agent-bridge start --ui` adds `/ui/*` and `/api/rpc` on the same loopback server. Without the flag, both return 404.
+- `agent-bridge start` serves `/ui/*` and `/api/rpc` on the same loopback server by default; `--no-ui` makes both return 404.
 - The UI uses a per-start token generated from 32 random bytes. The token is printed only in the `/ui/#token=...` startup URL, stored by the browser in `sessionStorage`, and removed from the visible URL immediately.
 - Every `/api/rpc` request requires `X-Agent-Bridge-UI-Token`; comparison uses `crypto.timingSafeEqual`. The token is not written to config, logs, `/health`, or MCP responses.
 - `/ui` and `/api` reuse Host and Origin validation. No CORS headers are added.
@@ -404,14 +412,15 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
 ## 13. Capabilities That Still Need Work
 
-v0.6.0 has implemented local direct file/ChangeSet/Agent approvals, a limited local Web UI for approvals, read-only monitoring, and workspace registration/permission administration, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task/session/handoff persistence, task logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, basic environment scrubbing, and partial Desktop Handoff. Still needed:
+v0.7.0 has implemented local direct file/ChangeSet/Agent approvals, a limited local Web UI for approvals, read-only monitoring, and workspace registration/permission administration, an optional Windows tray supervisor, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task/session/handoff persistence, task logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, basic environment scrubbing, and partial Desktop Handoff. Still needed:
 
 - **Task/session retention**: an explicit disk pruning/retention policy, quotas, secure deletion, and operational guidance. No SQLite is required by the current design; a database remains unimplemented.
 - **Task event stream**: progress/event interfaces beyond polling/log pagination; recoverable queries after client disconnection.
 - **Native session verification**: a real OpenCode `--session` resume test, plus clear behavior for versions that change the native contract.
 - **Command security**: command profiles with fixed executable/argument contracts, environment allowlists, process-tree/log capture, and explicit policy; arbitrary command must remain denied. No command tool exists today.
 - **Artifact security**: separate read/upload permissions, size/type controls, and an explicit data path. No artifact tool exists today.
-- **Approval hardening**: signed/tamper-evident records, a complete approval UI with attribution and audit trail, and safer local storage. v0.6.0 provides only a limited local approve/deny UI; it does not provide attribution, audit, or tamper evidence.
+- **Approval hardening**: signed/tamper-evident records, a complete approval UI with attribution and audit trail, and safer local storage. v0.7.0 provides only a limited local approve/deny UI and a tray that opens it; it does not provide attribution, audit, or tamper evidence.
+- **Tray hardening**: code signing/installer/auto-update, browser-history avoidance (for example a validated embedded WebView2), and automated WinForms interaction tests. The current tray is unsigned and menu interaction is manually verified only.
 - **Git write security**: stage/commit permissions are reserved; any future Git write requires a separate threat model and must not enable push/force/reset/clean.
 - **Auditing**: record who requested what and when, without logging tokens/runtime keys/full sensitive content. Current task logs are not an audit log.
 - **Isolation enhancements**: evaluate OS sandbox, low-privilege account, file-handle-level open, hard-link/reparse-point checks, and TOCTOU mitigations.

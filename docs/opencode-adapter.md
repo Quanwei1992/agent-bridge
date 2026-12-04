@@ -1,6 +1,6 @@
-# OpenCode Agent Adapter (v0.6.0)
+# OpenCode Agent Adapter (v0.7.0)
 
-This document describes the OpenCode integration in Agent Bridge 0.6.0. The CLI Agent adapter remains implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. v0.5.0 added **partial Desktop Handoff** over the running OpenCode Desktop service. v0.6.0 adds a local approvals/monitoring UI on top of the same services; it does not change Agent execution. Real OpenCode native `--session` resume, real Desktop UI handoff acceptance, and online Tunnel/ChatGPT are unverified.
+This document describes the OpenCode integration in Agent Bridge 0.7.0. The CLI Agent adapter remains implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. v0.5.0 added **partial Desktop Handoff** over the running OpenCode Desktop service. v0.6.0 added a local approvals/monitoring UI, and v0.7.0 adds an optional Windows tray supervisor; neither changes Agent execution. Real OpenCode native `--session` resume, real Desktop UI handoff acceptance, and online Tunnel/ChatGPT are unverified.
 
 ## 1. Prerequisites
 
@@ -49,7 +49,7 @@ Do not point `agents.opencode.command` at an npm-generated `.cmd` shim. Bridge l
 }
 ```
 
-Configuration is **v6**; v0.5.0 adds `agents.opencode.desktop` and the workspace `desktop` permission group, and v0.6.0 adds no configuration fields. For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
+Configuration is **v6**; v0.5.0 adds `agents.opencode.desktop` and the workspace `desktop` permission group, and v0.6.0/v0.7.0 add no configuration fields. For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
 
 - `review` grants `agent.plan=allow`, `agent.build=deny`.
 - `coding` grants `agent.plan=allow`, `agent.build=approval`.
@@ -223,6 +223,6 @@ Default strategy is `native_queue`. The content is visible in Desktop's queue, c
 - `SESSION_BUSY`: the session already has an active task; wait or cancel it first.
 - `SESSION_CLOSED` / `SESSION_RECOVERY_FAILED`: the session cannot be prompted; create a new session or recover state.
 - `SESSION_NOT_FOUND`: the public `ags_` id is unknown/malformed.
-- Tasks/sessions persist, but there is no disk pruning, task event stream, OS sandbox, or complete approval UI. v0.6.0 provides only a limited local approve/deny view.
+- Tasks/sessions persist, but there is no disk pruning, task event stream, OS sandbox, or complete approval UI. v0.6.0 provides only a limited local approve/deny view; v0.7.0's tray only opens it.
 - `build` is local code execution; approval authorizes the task but does not change OpenCode's own auto-approval behavior.
 - The prompt, files read by OpenCode, model output, task logs/results, and session metadata are sent to the configured model provider where applicable and pass through OpenAI when using the Tunnel.

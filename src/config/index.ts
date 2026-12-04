@@ -4,12 +4,7 @@ import { dirname, join } from "node:path";
 import { ConfigError, errorMessage, isErrnoError } from "../shared/errors.js";
 import type { LogLevel } from "../shared/logger.js";
 import { configPath, type PathContext } from "./paths.js";
-import {
-  type BridgeConfig,
-  createDefaultConfig,
-  createInitialConfig,
-  parseConfig,
-} from "./schema.js";
+import { type BridgeConfig, createInitialConfig, parseConfig } from "./schema.js";
 
 export type ConfigContext = PathContext;
 
@@ -250,8 +245,8 @@ export {
   createDefaultApprovalsConfig,
   createDefaultConfig,
   createDefaultOpenCodeAgentConfig,
-  createInitialConfig,
   createDefaultSecurityConfig,
+  createInitialConfig,
   DEFAULT_APPROVAL_TTL_SECONDS,
   DEFAULT_BLOCKED_PATHS,
   DEFAULT_IGNORED_DIRECTORIES,

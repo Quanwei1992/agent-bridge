@@ -10,11 +10,7 @@ import {
   serviceUrls,
 } from "../../src/config/index.js";
 import { configPath, resolveConfigHome } from "../../src/config/paths.js";
-import {
-  createDefaultConfig,
-  createInitialConfig,
-  parseConfig,
-} from "../../src/config/schema.js";
+import { createDefaultConfig, createInitialConfig, parseConfig } from "../../src/config/schema.js";
 import { ConfigError } from "../../src/shared/errors.js";
 import { VERSION } from "../../src/shared/version.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";

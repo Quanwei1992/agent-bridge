@@ -6,6 +6,11 @@ dist/
 coverage/
 *.tsbuildinfo
 
+# Windows tray (.NET) build output
+desktop/windows-tray/**/bin/
+desktop/windows-tray/**/obj/
+desktop/windows-tray/**/TestResults/
+
 # Logs and local runtime files
 *.log
 .env

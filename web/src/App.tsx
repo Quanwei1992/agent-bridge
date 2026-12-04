@@ -32,8 +32,8 @@ function TokenGate(): ReactElement {
         <p className="eyebrow">Agent Bridge</p>
         <h1>Reopen the local UI URL</h1>
         <p>
-          This page needs the one-time token printed by <code>agent-bridge start</code>. The
-          token is in the URL fragment and is never stored on disk.
+          This page needs the one-time token printed by <code>agent-bridge start</code>. The token
+          is in the URL fragment and is never stored on disk.
         </p>
         <p className="muted">
           Start the service (the UI is on by default), then open the printed{" "}

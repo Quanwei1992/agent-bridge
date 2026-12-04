@@ -1,6 +1,6 @@
-# Architecture (v0.6.0)
+# Architecture (v0.7.0)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.6.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, and a limited **local Web UI** slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
+This document describes the structures and decisions **implemented in Agent Bridge 0.7.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, a limited **local Web UI** slice, and an optional **Windows tray** companion). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
 
 Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.4 does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked.
 
@@ -60,7 +60,7 @@ src/ui routes ── Host/Origin + token + body limits
                       WorkspaceStatusService, HealthService, AgentRegistry)
 ```
 
-The UI never goes through `/mcp`, never reaches the Tunnel, and does not add MCP tools. It is disabled unless `start --ui` is used.
+The UI never goes through `/mcp`, never reaches the Tunnel, and does not add MCP tools. It is served by default; `--no-ui` disables it.
 
 Goals:
 
@@ -69,9 +69,10 @@ Goals:
 - Keep local approvals local: a file-backed CLI and optional local Web UI flow, never an MCP tool.
 - Keep Agent execution explicit: plan/build policy per workspace, optional local approval for build, process-tree cleanup, environment scrubbing, and output limits.
 - Persist task metadata/events/results and Bridge sessions as local files, so task history and session metadata survive restart without introducing a database.
+- Keep the core service headless; provide an optional Windows tray supervisor that uses a private stdio control channel and the existing local UI.
 - Preserve stateless MCP, loopback binding, Host/Origin/token protections, and testability.
 
-Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, a complete approval UI with attribution/signing, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox. The v0.6.0 UI is a limited local slice.
+Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, a complete approval UI with attribution/signing, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox. The v0.7.0 local UI is a limited slice; the tray is a Windows-only optional companion without installer/signing/auto-update.
 
 ## 2. Component Flow
 
@@ -103,7 +104,7 @@ CLI start
   │    └─ HealthService(config)
   │
   └─ startBridgeServer({ config, services })
-       ├─ when --ui: assertUiAssets(dist/web), create a per-start UI token
+       ├─ UI enabled (default): assertUiAssets(dist/web), create a per-start UI token
        ├─ changeSetService.recoverPendingChangesets()
        │    └─ scan <dataDir>/changesets; roll back/clean only validated transactions
        ├─ taskManager.initialize()
@@ -313,7 +314,26 @@ POST /api/rpc
        └─ HealthService (safe snapshot)
 ```
 
-The browser URL never contains approval/task/session ids; those stay in the JSON body. For failures, the server logs only the op name, HTTP status, and safe error code. Static assets are anonymous but contain no data. Without `--ui`, the transport falls through to the existing 404 response.
+The browser URL never contains approval/task/session ids; those stay in the JSON body. For failures, the server logs only the op name, HTTP status, and safe error code. Static assets are anonymous but contain no data. With `--no-ui`, the transport falls through to the existing 404 response.
+
+### 2.10 Optional Windows Tray Flow
+
+```text
+AgentBridgeTray.exe (C# WinForms, .NET Framework 4.8)
+  │
+  ├─ NotifyIcon + ContextMenuStrip (no main window)
+  ├─ single-instance mutex
+  ├─ spawn node.exe "<dist/index.js>" start --ui --control-stdio
+  │    └─ Windows Job Object (KILL_ON_JOB_CLOSE)
+  │
+  ├─ stdout: AGENT_BRIDGE_READY\t1\t<version>\t<mcp>\t<health>\t<ui>\t<tunnel>
+  │    └─ parsed in memory; ui token is never written to disk or logged
+  ├─ stdin: shutdown
+  ├─ GET /health every 5s (no token)
+  └─ Open UI: default browser at validated loopback /ui/#token=...
+```
+
+The tray starts/stops only the Bridge process; `TunnelSupervisor`, `TaskManager`, `SessionService`, and the OpenCode adapter remain inside `agb start`. The control channel is enabled only by `--control-stdio`; normal `agb start` behavior is unchanged. The tray does not add Hono/Express, a network listener, an MCP tool, or configuration fields.
 
 ## 3. Code Structure
 
@@ -321,7 +341,7 @@ It remains a **modular monolith**: single process, single repository, directorie
 
 | Module | Responsibility |
 | --- | --- |
-| `src/cli` | `init`/`setup`/`start`/`status`/`doctor`/`workspace`/`approvals` commands; presets and shared services |
+| `src/cli` | `init`/`setup`/`start`/`status`/`doctor`/`workspace`/`approvals` commands; presets and shared services; optional `--control-stdio` tray channel |
 | `src/config` | Data directory, v6 schema, v1–v5 migration, load/atomic save, environment variable overrides |
 | `src/core/health.ts` | Transport-agnostic `HealthService`; appends capabilities when the Agent/Desktop are enabled |
 | `src/core/workspace` | `WorkspaceManager`, v6 permissions, path safety, workspace types |
@@ -338,6 +358,7 @@ It remains a **modular monolith**: single process, single repository, directorie
 | `src/mcp` | MCP server factory, HTTP transport, shared service construction, task/session/Agent tool registration, result wrapping |
 | `src/ui` | Local Web UI HTTP routes: per-start token, static asset serving, JSON RPC dispatch, CSP/security headers |
 | `web` | Vite + React client; builds to `dist/web`; no external runtime assets |
+| `desktop/windows-tray` | Optional Windows-only C# WinForms tray supervisor, tray settings, Job Object, control protocol, tests |
 | `src/shared` | Errors, safe details, logging, redaction, version constants |
 | `src/tunnel` | Official `tunnel-client` release download/verification, `TunnelSupervisor` start/stop and health state |
 
@@ -823,7 +844,15 @@ The journal makes failures identifiable and recoverable, but it does not provide
 
 **Rationale**: The task queue, sessions, approvals, and workspace snapshot are in-process state; a separate UI process would need IPC or stale file reads. Reusing MCP would require registering approval-management/config-management tools, which the security model explicitly forbids. A small allowlisted RPC keeps the UI surface reviewable and lets browser URLs stay id-free. Applying saved workspace config through `WorkspaceManager.applyConfig()` avoids a restart while keeping every dependent service on one shared manager instance.
 
-**Consequences**: The UI is unavailable unless `start --ui` is used; it must be kept loopback-only and must never be exposed through the Tunnel. It has no audit, multi-user authorization, TLS, or frontend automated tests in this slice. Approval actions still go through the one-shot `ApprovalService`; workspace permission edits go through the v6 schema and never delete files. Already-running tasks keep their captured root/permissions; deletion/path changes require an idle workspace. Other configuration sections remain startup-only. Adding prompts/file editing/task cancellation requires a new threat-model review.
+**Consequences**: The UI is served by default and can be disabled with `--no-ui`; it must be kept loopback-only and must never be exposed through the Tunnel. It has no audit, multi-user authorization, TLS, or frontend automated tests in this slice. Approval actions still go through the one-shot `ApprovalService`; workspace permission edits go through the v6 schema and never delete files. Already-running tasks keep their captured root/permissions; deletion/path changes require an idle workspace. Other configuration sections remain startup-only. Adding prompts/file editing/task cancellation requires a new threat-model review.
+
+### ADR-024: Optional Windows Tray Supervises the Headless CLI over Stdio
+
+**Decision**: Add an optional C# WinForms tray under `desktop/windows-tray` and a `start --control-stdio` mode. The tray spawns `node.exe dist/index.js start --ui --control-stdio`, receives one tab-separated ready line on stdout, sends `shutdown` on stdin, and relies on a Windows Job Object for tree cleanup. The tray is Windows-only and targets .NET Framework 4.8.
+
+**Rationale**: Windows-only tray support does not justify a Chromium/Electron runtime. A native .NET Framework app is small, has built-in `NotifyIcon`/menu support, and needs no runtime installation on Windows 10/11. Cross-language control is simpler over stdio than Node's private `process.send` IPC. The Job Object guarantees child cleanup even if the tray crashes, while the control channel preserves graceful shutdown when possible. Keeping the core headless avoids coupling the MCP service and tests to a GUI framework.
+
+**Consequences**: The tray must be built with the .NET SDK and is unsigned in this slice; there is no installer, auto-update, embedded browser, or tray-side approval management. The UI token travels over the private pipe and is opened in the default browser; browser history and same-user processes remain residual exposure. The tray cannot attach to a manually started Bridge because it cannot obtain that process's per-start token. Running tasks are interrupted on a forced stop. WinForms menu interaction is not covered by automated tests; only the process-level lifecycle is smoke-tested.
 
 ## 15. Request Lifecycle Examples
 
@@ -892,6 +921,7 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - No Git write/stage/commit tools; `git.stage`/`git.commit` are reserved and unimplemented.
 - ChangeSets are not database transactions; rollback/recovery are best effort, external races remain, and delete is a soft delete to local trash.
 - Local approvals are plaintext, same-user-tamperable, one-shot records without signatures or audit.
+- The optional Windows tray is unsigned, has no installer/auto-update/embedded browser, and cannot attach to a manually started Bridge. It holds the UI token in memory and hands it to the default browser; browser history/same-user access remain residual risks. WinForms menu interaction is not automated; only the process-level lifecycle is smoke-tested.
 - Task/session files are plaintext and may contain model output, file content, or prompt fragments; prompts themselves are not persisted. Same-user processes can read the files.
 - The Agent is not an OS sandbox: `plan` only restricts OpenCode tools, not its read scope; `build` auto-approves file and shell tools.
 - Path validation has TOCTOU; hard links are not explicitly rejected; other Windows reparse points/Unicode normalization are not fully covered.

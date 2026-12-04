@@ -1,8 +1,8 @@
 # Roadmap
 
-This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.6.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, and a **limited local Web UI** slice (approvals, monitoring, workspace configuration). Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
+This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.7.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, a **limited local Web UI** slice (approvals, monitoring, workspace configuration), and an optional **Windows tray** companion. Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
 
-**Current status (v0.6.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is opt-in via `agb start --ui`, loopback-only, and limited to approvals, monitoring, and live workspace registration/permission administration. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
+**Current status (v0.7.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is served by `agb start` by default (`--no-ui` disables), loopback-only, and limited to approvals, monitoring, and live workspace registration/permission administration. The optional Windows tray supervises the headless `--control-stdio` mode, opens the existing UI, and adds no MCP tools or configuration fields. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
 
 ## 1. Phase 1 v0.3.0: Foundation, ChangeSets, Context, Approvals (Complete)
 
@@ -147,7 +147,7 @@ This slice was inserted ahead of the remaining Phase 2 Command/process work. It 
 
 | Capability | Implementation |
 | --- | --- |
-| Embedded UI server | `agb start --ui` serves `/ui/*` and `POST /api/rpc` from the same loopback process/port as MCP; no UI when the flag is absent |
+| Embedded UI server | `agb start` serves `/ui/*` and `POST /api/rpc` from the same loopback process/port as MCP by default; `--no-ui` disables it |
 | React client | Vite + React under `web/`, built to `dist/web`; no CDN, external fonts, or runtime network calls |
 | Per-start token | 32 random bytes, URL fragment, `sessionStorage`, `X-Agent-Bridge-UI-Token`, timing-safe comparison; not in config/logs/health |
 | Browser hardening | Host/Origin validation, no CORS, JSON-only 64 KiB RPC, CSP with no inline scripts, `X-Frame-Options`, `Referrer-Policy`, no-store |
@@ -184,6 +184,44 @@ This slice was inserted ahead of the remaining Phase 2 Command/process work. It 
 | Active-task delete/path guard | ✅ | `WorkspaceAdminService` unit test with an active task: delete/path change return `WORKSPACE_BUSY`; permission-only update applies |
 | macOS/Linux browser runtime | ⚠️ | Not verified |
 
+## 2.7 v0.7.0 Early Productization Slice: Windows Tray (Implemented, Windows-only)
+
+This is an optional Windows companion, inserted as a small Phase 4 productization slice. It does not complete Phase 4 and does not add MCP tools or configuration fields.
+
+### 2.7.1 Implemented
+
+| Capability | Implementation |
+| --- | --- |
+| Control channel | `agent-bridge start --ui --control-stdio` writes one tab-separated ready line; accepts `shutdown`; stdin EOF also shuts down |
+| Tray shell | C# WinForms `NotifyIcon` targeting .NET Framework 4.8; no main window; single-instance mutex |
+| Process lifecycle | Hidden `node.exe dist/index.js start --ui --control-stdio`; graceful stop first, Windows Job Object (`KILL_ON_JOB_CLOSE`) fallback |
+| Menu | Open UI, status, start, stop, restart, start at login, settings, last error, exit |
+| Status | `/health` polling every 5 seconds; no token required |
+| UI access | Default browser opens the validated loopback UI URL; token is held only in memory |
+| Settings | Tray-local `settings.ini` for Node/entry/optional data home; no token, no Bridge config editing |
+| Login startup | Opt-in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value; no admin rights |
+| Security | No new network listener; no Tunnel exposure; no new MCP tools; token never logged/persisted by the tray |
+
+### 2.7.2 Explicitly Not Implemented
+
+- Embedded WebView2/browser window; approval badge; approve/deny or task/session actions in the tray.
+- Installer, code signing, auto-update, Windows service mode, or multi-instance/attach support.
+- macOS/Linux tray support.
+- Any new MCP tool or configuration field.
+
+### 2.7.3 Evidence (2026-12-04)
+
+| Acceptance item | Result | Evidence |
+| --- | --- | --- |
+| Control channel unit tests | ✅ | 7 Vitest tests: ready format, empty UI, invalid fields, once-only ready, shutdown, EOF, dispose |
+| Real CLI control test | ✅ | Spawned `bun src/index.ts start --local --no-ui --control-stdio`; ready line parsed; `shutdown` exited 0 |
+| Tray build | ✅ | `dotnet build ... -c Release`: 0 warnings / 0 errors |
+| Tray unit tests | ✅ | 18 passed: protocol, settings, autostart command, supervisor start/stop, malformed ready, timeout, early exit, missing Node |
+| Process-level smoke | ✅ | Tray started Bridge with a temporary data home/port; `/health` returned `agent-bridge 0.7.0`; force-closing the tray removed the child and health endpoint |
+| Tray menu interaction | ⚠️ | Menu was built but not clicked through in automated verification; manual smoke pending |
+| macOS/Linux tray | ❌ Not applicable | Windows-only .NET Framework/WinForms |
+| Installer/signing/auto-update | ❌ Not implemented | Source-built optional companion |
+
 ## 3. Phase 2 Remaining: Command and Process Work (Next)
 
 ### 3.1 Goals
@@ -204,7 +242,7 @@ Add a constrained command execution capability and finish the remaining Phase 2 
 
 - Artifact read/upload tools (Phase 3).
 - Git writes (not scheduled).
-- Multi-user/TLS/OS sandbox and a complete approval UI/audit system (Phase 4; v0.6.0 has only a limited local UI).
+- Multi-user/TLS/OS sandbox and a complete approval UI/audit system (Phase 4; v0.7.0 has only a limited local UI and an optional Windows tray).
 - SQLite unless a later design shows the file store is insufficient.
 - More Agent adapters unless separately designed and tested.
 

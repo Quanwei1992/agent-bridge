@@ -8,6 +8,7 @@ import { BridgeError, ConfigError, errorMessage, isErrnoError } from "../../shar
 import { createLogger } from "../../shared/logger.js";
 import { VERSION } from "../../shared/version.js";
 import { TunnelSupervisor } from "../../tunnel/supervisor.js";
+import { type ControlChannel, createControlChannel } from "../control-stdio.js";
 import { runSetup } from "./setup.js";
 
 export function createStartCommand(): Command {
@@ -16,7 +17,8 @@ export function createStartCommand(): Command {
     .option("--local", "start only the local MCP server; do not start tunnel-client")
     .option("--ui", "serve the local Web UI at /ui (default)")
     .option("--no-ui", "disable the local Web UI")
-    .action(async (options: { local?: boolean; ui?: boolean }) => {
+    .option("--control-stdio", "use a line-based control channel on stdin/stdout (desktop tray)")
+    .action(async (options: { local?: boolean; ui?: boolean; controlStdio?: boolean }) => {
       let config: BridgeConfig;
       try {
         config = loadConfig({ env: process.env });
@@ -98,61 +100,107 @@ export function createStartCommand(): Command {
       }
 
       const tunnel = supervisor.status();
-      process.stdout.write(`Agent Bridge ${VERSION}\n`);
-      process.stdout.write(`  MCP:    ${running.mcpUrl}\n`);
-      process.stdout.write(`  Health: ${running.healthUrl}\n`);
-      if (running.uiUrl !== undefined) {
-        process.stdout.write(`  UI:     ${running.uiUrl}\n`);
-      }
+      const controlMode = options.controlStdio === true;
       const tunnelLabel =
         config.tunnel.enabled && options.local !== true
           ? `${tunnel.state}${tunnel.detail !== undefined && tunnel.state !== "running" ? ` (${tunnel.detail})` : ""}`
           : "disabled";
-      process.stdout.write(`  Tunnel: ${tunnelLabel}\n`);
-      if (config.tunnel.enabled && options.local !== true && tunnel.uiUrl !== undefined) {
-        process.stdout.write(`  Tunnel UI: ${tunnel.uiUrl}\n`);
-      }
-      process.stdout.write("\nPress Ctrl+C to stop.\n");
 
-      await new Promise<void>((resolve) => {
-        let shuttingDown = false;
-
-        const cleanup = (): void => {
-          process.off("SIGINT", shutdown);
-          process.off("SIGTERM", shutdown);
-        };
-
-        const shutdown = (signal: NodeJS.Signals): void => {
-          if (shuttingDown) {
-            logger.warn("second shutdown signal; forcing exit", { signal });
-            process.exit(130);
-          }
-          shuttingDown = true;
-          logger.info("shutdown requested", { signal });
-
-          void (async () => {
-            try {
-              await supervisor.stop();
-            } catch (error) {
-              logger.warn("tunnel shutdown failed", { error: errorMessage(error) });
-            }
-            await running.close();
-          })().then(
-            () => {
-              cleanup();
-              resolve();
-            },
-            (error: unknown) => {
-              logger.error("shutdown failed", { error: errorMessage(error) });
-              cleanup();
-              process.exitCode = 1;
-              resolve();
-            },
-          );
-        };
-
-        process.on("SIGINT", shutdown);
-        process.on("SIGTERM", shutdown);
+      let control: ControlChannel | undefined;
+      let shuttingDown = false;
+      let resolveStopped: (() => void) | undefined;
+      const stopped = new Promise<void>((resolve) => {
+        resolveStopped = resolve;
       });
+
+      const cleanup = (): void => {
+        process.off("SIGINT", shutdownForSignal);
+        process.off("SIGTERM", shutdownForSignal);
+        control?.dispose();
+        resolveStopped?.();
+      };
+
+      const stopServices = async (): Promise<void> => {
+        try {
+          await supervisor.stop();
+        } catch (error) {
+          logger.warn("tunnel shutdown failed", { error: errorMessage(error) });
+        }
+        try {
+          await running.close();
+        } catch (error) {
+          logger.error("server shutdown failed", { error: errorMessage(error) });
+          process.exitCode = 1;
+        }
+      };
+
+      const requestShutdown = (reason: string): void => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        logger.info("shutdown requested", { reason });
+        void stopServices().then(
+          () => cleanup(),
+          (error: unknown) => {
+            logger.error("shutdown failed", { error: errorMessage(error) });
+            process.exitCode = 1;
+            cleanup();
+          },
+        );
+      };
+
+      const shutdownForSignal = (signal: NodeJS.Signals): void => {
+        if (shuttingDown) {
+          logger.warn("second shutdown signal; forcing exit", { signal });
+          process.exit(130);
+        }
+        requestShutdown(`signal:${signal}`);
+      };
+
+      process.on("SIGINT", shutdownForSignal);
+      process.on("SIGTERM", shutdownForSignal);
+
+      if (controlMode) {
+        control = createControlChannel({
+          input: process.stdin,
+          output: process.stdout,
+          onShutdown: (reason) => requestShutdown(`control:${reason}`),
+          onError: (error) => logger.warn("control channel error", { error: errorMessage(error) }),
+        });
+      }
+
+      if (controlMode) {
+        // A supervisor may close stdin while startup is still finishing. In
+        // that case the shutdown path is already running and there is no point
+        // writing a token-bearing ready line.
+        if (!shuttingDown) {
+          control?.ready({
+            version: VERSION,
+            mcpUrl: running.mcpUrl,
+            healthUrl: running.healthUrl,
+            uiUrl: running.uiUrl,
+            tunnelState: tunnel.state,
+          });
+        }
+      } else {
+        process.stdout.write(`Agent Bridge ${VERSION}\n`);
+        process.stdout.write(`  MCP:    ${running.mcpUrl}\n`);
+        process.stdout.write(`  Health: ${running.healthUrl}\n`);
+        if (running.uiUrl !== undefined) {
+          process.stdout.write(`  UI:     ${running.uiUrl}\n`);
+        }
+        process.stdout.write(`  Tunnel: ${tunnelLabel}\n`);
+        if (config.tunnel.enabled && options.local !== true && tunnel.uiUrl !== undefined) {
+          process.stdout.write(`  Tunnel UI: ${tunnel.uiUrl}\n`);
+        }
+        process.stdout.write("\nPress Ctrl+C to stop.\n");
+      }
+
+      await stopped;
+
+      // The stdin pipe belongs to the control channel. Destroying it after a
+      // graceful stop prevents a pending read handle from keeping the process
+      // alive; the tray has already received the shutdown acknowledgement by
+      // observing process exit.
+      if (controlMode) process.stdin.destroy();
     });
 }

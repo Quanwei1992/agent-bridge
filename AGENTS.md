@@ -15,15 +15,16 @@ This repository once experienced an incident where an AI Agent deleted a user di
 
 ## 1. Project and Phase
 
-Agent Bridge is a local-first MCP bridge service. The current release is **v0.6.0**. It completes the **Phase 1 foundation** (workspaces, files, read-only Git, workspace context/status, bounded batches, explicit ChangeSets, local approvals, Git ref reads), the **first Phase 2 slice** (durable file-backed tasks and Bridge-managed agent sessions), a **partial Desktop Handoff** slice, and a **limited local Web UI** slice:
+Agent Bridge is a local-first MCP bridge service. The current release is **v0.7.0**. It completes the **Phase 1 foundation** (workspaces, files, read-only Git, workspace context/status, bounded batches, explicit ChangeSets, local approvals, Git ref reads), the **first Phase 2 slice** (durable file-backed tasks and Bridge-managed agent sessions), a **partial Desktop Handoff** slice, a **limited local Web UI** slice, and an optional **Windows tray** companion:
 
 - Local Streamable HTTP MCP service (`/mcp`) and health endpoint (`/health`)
-- Optional local Web UI (`start --ui`): `/ui` static React build and `/api/rpc` JSON endpoint on the same loopback server, with a per-start UI token; approvals, monitoring, and live workspace registration/permission admin
+- Local Web UI (served by `start` by default; `--no-ui` disables): `/ui` static React build and `/api/rpc` JSON endpoint on the same loopback server, with a per-start UI token; approvals, monitoring, and live workspace registration/permission admin
+- Optional **Windows tray** (`desktop/windows-tray`, C# WinForms/.NET Framework 4.8): supervises `start --ui --control-stdio`, opens the existing local UI, shows `/health`/tunnel state, and can start at login; adds no MCP tools or configuration fields
 - Configuration **v6**: `agents.opencode.desktop`, workspace `desktop` permissions, `agents`, `workspaces`, `security`, `approvals`, `tunnel.runtimeKey`/`command`; v1–v5 files migrate to v6 **in memory**
 - WorkspaceManager, canonical root revalidation, and `allow` / `deny` / `approval` permissions (reads are allow/deny only)
 - Workspace CLI: `workspace add`, `workspace set`, `workspace list`, `workspace remove`; `--preset` / `--write` / `--agent`
 - Local approval CLI: `approvals list|show|approve|deny`; the optional UI can approve/deny the same records
-- `setup` first-run wizard; `start` starts Bridge + `tunnel-client`; `start --local` starts only Bridge; `--ui` adds the local Web UI
+- `setup` first-run wizard; `start` starts Bridge + `tunnel-client`; `start --local` starts only Bridge; the local Web UI is on by default (`--no-ui` disables)
 - Path safety, blocked/ignored paths, symlink/junction rejection, `.git` always blocked
 - 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, 4 task tools, and `bridge_health`; 6 session tools are registered only when `agents.opencode.enabled=true`
 - **27 MCP tools by default; 33 when the OpenCode Agent or Desktop Handoff is enabled; 39 when both are enabled**
@@ -33,9 +34,9 @@ Agent Bridge is a local-first MCP bridge service. The current release is **v0.6.
 - Multi-file/destructive file changes only through `ChangeSetService` with explicit permissions, preflight, approvals, a journal, backups, soft delete, and best-effort rollback/recovery; single-file `file_write`/`file_patch` remain separate tools
 - Real local HTTP integration tests, path safety tests, Git hardening tests, ChangeSet/approval tests, Agent process tests, task/session persistence tests, and documentation
 
-The current release **still does not include**: Command profiles/process tools, SQLite or another task database, audit logs, event dispatchers/streams, a complete approval UI with attribution/signing, artifact read/upload tools, Git stage/commit/write tools, TLS, multi-user isolation, multiple Agents, or Agent OS sandboxing. The v0.6.0 UI is a limited local slice: approvals, monitoring, and workspace registration/permission administration only. `task_retry` is not an MCP tool; agent prompts are not persisted, so agent tasks are not retryable. Session resume/attach/abort tools do not exist. Do not implement the remaining Phase 2-4 features ahead of time. Phase plans and acceptance criteria are in [`docs/roadmap.md`](docs/roadmap.md).
+The current release **still does not include**: Command profiles/process tools, SQLite or another task database, audit logs, event dispatchers/streams, a complete approval UI with attribution/signing, artifact read/upload tools, Git stage/commit/write tools, TLS, multi-user isolation, multiple Agents, or Agent OS sandboxing. The v0.7.0 UI is a limited local slice: approvals, monitoring, and workspace registration/permission administration only; the Windows tray is an optional supervisor and does not add governance features. `task_retry` is not an MCP tool; agent prompts are not persisted, so agent tasks are not retryable. Session resume/attach/abort tools do not exist. Do not implement the remaining Phase 2-4 features ahead of time. Phase plans and acceptance criteria are in [`docs/roadmap.md`](docs/roadmap.md).
 
-**Key facts**: OpenCode `plan` is read-only by default; `build` auto-approves file and shell tools under non-interactive `run` (verified with `opencode-cli 2.4.4`), which is equivalent to local code execution. `build` requires an explicit `agent.build` policy and, when the policy is `approval`, a local approval. OpenCode still runs with the current user's permissions and is not a sandbox. The Web UI token is a per-start bearer secret and a local workspace-config admin credential, not multi-user authentication/authorization; it must never be logged, persisted, or exposed through the Tunnel.
+**Key facts**: OpenCode `plan` is read-only by default; `build` auto-approves file and shell tools under non-interactive `run` (verified with `opencode-cli 2.4.4`), which is equivalent to local code execution. `build` requires an explicit `agent.build` policy and, when the policy is `approval`, a local approval. OpenCode still runs with the current user's permissions and is not a sandbox. The Web UI token is a per-start bearer secret and a local workspace-config admin credential, not multi-user authentication/authorization; it must never be logged, persisted, or exposed through the Tunnel. The Windows tray receives that token over a private stdio pipe, keeps it only in memory, and opens the default browser; it must not write it to tray settings/registry/logs or show it in menu text/tooltips.
 
 Task prompts are memory-only and are never written to the task store, task snapshots, task logs, or session records. Task output, results, and logs are persisted and can contain model output and prompt fragments. Bridge session ids are public `ags_<uuid>` handles; the native OpenCode id `ses_<uuid>` is persisted internally but never returned in summaries, info, messages, or task snapshots. A session allows one active queued/running/awaiting/cancelling task at a time. On restart, active tasks become `interrupted` (with `TASK_INTERRUPTED`) and are never retried automatically; sessions reconcile to `active`/`recovery_failed` without auto-resume. No disk pruning/retention is implemented for `<dataDir>/tasks` or `<dataDir>/sessions`; `maxTasks`/retention only evict in-memory task records. Managed sessions invoke OpenCode with `--session <native id>` (no `--archived`); one-off `agent_run` tasks still use `--archived`. Real OpenCode native `--session` resume is **not verified**.
 
@@ -52,7 +53,8 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/cli/presets.ts` | readonly/review/write/coding v6 permission presets |
 | `src/cli/detect-tools.ts` | OpenCode CLI auto-detection (PATH + desktop app directory) |
 | `src/cli/prompt.ts` | Interactive prompts, hidden input |
-| `src/cli/commands/start.ts` | Foreground startup, builds shared services, optional `--ui`, graceful SIGINT/SIGTERM shutdown |
+| `src/cli/commands/start.ts` | Foreground startup, builds shared services, UI on by default (`--no-ui` disables), `--control-stdio`, graceful SIGINT/SIGTERM/control shutdown |
+| `src/cli/control-stdio.ts` | Line-based tray handshake (`AGENT_BRIDGE_READY`) and `shutdown`/EOF control channel |
 | `src/cli/commands/status.ts` | Requests `/health`, verifies it is Agent Bridge, prints JSON |
 | `src/cli/commands/doctor.ts` | Node/Bun, configuration, data directory, workspaces, port, tunnel-client, tunnel key, Git, OpenCode checks |
 | `src/cli/commands/workspace.ts` | `workspace add/set/list/remove`; canonicalize paths, presets, default write/agent deny |
@@ -94,6 +96,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/mcp/transport.ts` | Pure `node:http`, routing, Host/Origin, token, request body limits, startup ChangeSet/task/session recovery, optional UI routes, graceful shutdown |
 | `src/ui` | Local UI routes: per-start token, static `dist/web` serving, CSP/browser headers, `POST /api/rpc` dispatch, ID-free logging |
 | `web` | Vite + React client source; builds to `dist/web`; no external runtime assets |
+| `desktop/windows-tray` | Optional Windows-only C# WinForms tray supervisor (.NET Framework 4.8), control parsing, Job Object, tray settings, C# tests |
 | `src/mcp/tools/workspace.ts` | Workspace tool registration |
 | `src/mcp/tools/filesystem.ts` | File tool registration |
 | `src/mcp/tools/git.ts` | Git tool registration |
@@ -125,7 +128,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `tests/helpers/http.ts` | Raw HTTP client with controllable Host/Origin |
 | `examples/call-bridge-health.ts` | Calls `bridge_health` using the official MCP client |
 | `examples/run-agent-task.ts` | Submits an Agent task and polls status |
-| `docs/` | Architecture, configuration, tools, security, OpenCode, tunnel, Web UI, roadmap |
+| `docs/` | Architecture, configuration, tools, security, OpenCode, tunnel, Web UI, Windows tray, roadmap |
 | `dist/` | `tsc` build output, ignored, do not edit by hand |
 
 ## 3. Common Commands
@@ -145,6 +148,8 @@ bun run start          # node dist/index.js start
 bun run dev            # bun --watch src/index.ts start (no UI)
 bun run dev:ui         # bun --watch src/index.ts start --ui (needs dist/web)
 bun run dev:web        # Vite build --watch into dist/web
+bun run tray:build     # dotnet build desktop/windows-tray (net48; needs .NET SDK)
+bun run tray:test      # dotnet test desktop/windows-tray/tests (net48)
 ```
 
 Workspace and approval CLI (after global linking, `agb` and `agent-bridge` are equivalent):
@@ -180,12 +185,24 @@ bun src/index.ts status
 
 The UI URL is printed by `start`; open it in a browser, confirm the approval page and token gate, then stop the process with Ctrl+C.
 
+Optional Windows tray verification:
+
+```powershell
+bun run build
+bun run tray:build
+# Use a temporary AGENT_BRIDGE_HOME/AGENT_BRIDGE_PORT and AGENT_BRIDGE_TRAY_HOME
+# to avoid touching a user's normal settings; then start the tray exe and check /health.
+desktop\windows-tray\bin\Release\net48\AgentBridgeTray.exe
+```
+
+The tray opens the UI in the default browser. Verify Open UI, Stop, Restart, Start at login, and Exit manually; do not claim the WinForms menu is automated when only the process-level smoke was run.
+
 Notes:
 
 - Biome only checks files configured in `biome.json` (TS/JSON, etc.), **not Markdown**. Do not use `bun run lint` as documentation validation.
 - `bun run check` does not include the build; when changes affect release/runtime artifacts, run `bun run build` as well.
 - Tests must actually run. Do not fabricate test passes, tunnel connectivity, or successful ChatGPT calls.
-- Current baseline (2026-12-04, v0.6.0): `bun run typecheck`, `bun run lint` (171 files), `bun run test` (47 test files, 446 passing tests), and `bun run build` all pass.
+- Current baseline (2026-12-04, v0.7.0): `bun run typecheck`, `bun run lint` (174 files), `bun run test` (49 test files, 454 passing tests), and `bun run build` all pass. `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release` passes with 0 warnings/errors; `dotnet test ...` passes 18 tests. The tray menu interaction is manual-only.
 - `bun.lock` must stay on the public `https://registry.npmjs.org/`; the project-root `.npmrc` only pins the registry and contains no credentials. Do not switch back to a corporate registry.
 - Use only `tests/helpers/temp.ts` for temporary directories; do not use PowerShell recursive deletion.
 
@@ -211,7 +228,7 @@ Notes:
 - The transport layer is pure `node:http` + `toNodeHandler`. Routing only allows:
   - `/mcp`: POST/GET/DELETE handed to the MCP handler
   - `/health`: GET/HEAD JSON; other methods 405
-  - `/ui`, `/ui/*`, `/api/rpc`, `/api/*` only when `--ui` is enabled; otherwise 404
+  - `/ui`, `/ui/*`, `/api/rpc`, `/api/*` when the UI is enabled (default; `--no-ui` disables); otherwise 404
   - Other paths: 404
 - Binds `127.0.0.1:8765` by default. Only loopback hosts are allowed: `127.0.0.1`, `localhost`, `::1`, `[::1]`; `0.0.0.0`, LAN IPs, and public domains must be rejected, and environment variables cannot relax this.
 - `/mcp`, `/health`, `/ui`, and `/api` **always** perform Host and Origin validation. Non-browser clients without an Origin can pass; a present but invalid Origin returns 403.
@@ -222,6 +239,8 @@ Notes:
 - `headersTimeout` 10s, `requestTimeout` 30s, `keepAliveTimeout` 5s, `maxHeadersCount` 100.
 - On startup, `startBridgeServer` invokes `changeSetService.recoverPendingChangesets()`, then `taskManager.initialize()`, then `sessionService.initialize()` when the Agent is enabled; it logs only counts/failures and continues startup on failure. ChangeSet recovery scans only `<dataDir>/changesets`; task recovery scans only `<dataDir>/tasks`; session recovery reads only `<dataDir>/sessions`. Recovery must never recursively delete a workspace. Active tasks become `interrupted`; session reconciliation never auto-resumes work.
 - Shutdown order: first `taskManager.shutdown()` to cancel running Agents, then `mcpHandler.close()`, then `server.close()` + `closeIdleConnections()`, and `closeAllConnections()` if necessary. `start` force-exits on the second signal.
+- `--control-stdio` is opt-in and only changes process I/O: stdout carries one `AGENT_BRIDGE_READY` line, stdin accepts `shutdown`, and stdin EOF triggers the same cleanup. Normal `start` output is unchanged. Never log or persist the ready line because it contains the UI token.
+- The Windows tray may supervise only the `agent-bridge start --ui --control-stdio` child; it must not start `tunnel-client` or OpenCode directly. Keep the child in a Job Object with `KILL_ON_JOB_CLOSE`; try graceful `shutdown` before terminating the tree. The tray must not attach to or claim ownership of a manually started Bridge.
 - Do not introduce SQLite or another database. Task/session persistence is deliberately file-backed: `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}` and `<dataDir>/sessions/<sessionId>.json`. Task/session data is not a configuration field. There is no disk pruning/retention; `maxTasks`/retention only evict in-memory records, and no recursive cleanup is allowed. Approvals and ChangeSet journals remain separate file-backed local records.
 - The task queue is FIFO. `agents.opencode.maxConcurrent` is a global concurrency bound; submissions above it wait as `queued` rather than failing with `AGENT_BUSY`. `AGENT_BUSY` is reserved for the in-memory `maxTasks` limit with nothing removable. `agent_run` supports an optional idempotency key; a replay with the same key and request hash returns the existing task, while a different request returns `IDEMPOTENCY_CONFLICT`.
 - Task statuses are `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`. Agent approvals are resolved synchronously before queueing; the current Agent path does not leave tasks in `awaiting_approval`. `task_retry` is not an MCP tool; because prompts are not persisted, agent tasks return `TASK_NOT_RETRYABLE`.
@@ -259,7 +278,7 @@ Notes:
 - `workspace_context` must go through FileService for every read, must not recurse the repository, must enforce `maxContextBytes`/`maxOutputBytes`, must treat content as data, and may include `workspace` (`id`, `name`, `rootLabel`, v5 `permissions`) only on the first page. Do not expose absolute roots.
 - `file_read_batch` must enforce the 50-file limit and a total content budget; per-file failures must not abort the whole batch.
 - Local approvals are a local CLI/store feature and must never be registered as an MCP tool. Approval ids are bearer secrets. The optional Web UI may call `ApprovalService.approve/deny` locally, but must not bypass one-shot, TTL, paramsHash, or `approvals.enabled`.
-- The Web UI must run in the same process as the MCP service, serve only from `--ui`, and use `/ui/*` + `POST /api/rpc`. Do not add a second service/port or call MCP to implement UI data.
+- The Web UI must run in the same process as the MCP service, serve only when enabled (default; `--no-ui` disables), and use `/ui/*` + `POST /api/rpc`. Do not add a second service/port or call MCP to implement UI data.
 - The UI token is generated per start with at least 32 random bytes, delivered only in the URL fragment, stored in browser `sessionStorage`, and sent as `X-Agent-Bridge-UI-Token`; compare with `timingSafeEqual`. Never log, persist, or put it in `/health`/MCP responses.
 - UI RPC must use an allowlisted op set, strict parameter validation, JSON-only bodies, and Host/Origin checks. Do not add CORS headers. Browser URLs must not contain approval/task/session ids; keep ids in the JSON body.
 - UI responses must set a restrictive CSP with no inline scripts/external assets, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and no-store. The React client must not use `dangerouslySetInnerHTML` for task/session content.
@@ -304,6 +323,7 @@ Notes:
 - Do not log request bodies, request headers, tokens, or raw HTTP; `tunnel-client`'s raw HTTP log (`--log.http-raw-unsafe`) may contain PII/secrets and must stay off.
 - Do not commit `tunnel-client.exe`, `cloudflared.exe`, `.env`, `.npmrc` containing credentials, certificates, private keys, or any real credentials. The project-root `.npmrc` may only pin the public registry and must not contain a token. `.gitignore` covers common items, but manual inspection is still required.
 - The Web UI token is a bearer secret. Do not log it, put it in health/MCP responses, persist it in config, or put it in documentation/examples. The token appears only in the local startup URL fragment and browser sessionStorage.
+- The Windows tray must not persist or log the UI token/ready line, must not display it in menu/tooltip text, and must validate the reported UI URL as loopback HTTP with a `/ui` path and token fragment before opening it. Tray settings may contain executable paths and an optional data home only; the tray has no inbound listener and must not be exposed through the Tunnel.
 - Do not log UI RPC body/params, approval ids, task ids, session ids, or request paths. Log only the allowlisted operation name, status, and safe error code. UI errors must not echo ids or absolute paths.
 - The UI must not be reachable through the Tunnel; `/ui` and `/api` are loopback-only. Do not add CORS headers or a remote UI mode without TLS/multi-user authentication.
 - UI static serving must reject traversal/encoded separators/symlinks and stay inside the build directory. The React client must not render task/session content as HTML/Markdown or load external scripts/fonts.
@@ -332,6 +352,8 @@ Notes:
   - ChangeSet dry-run side effects, ordered apply, duplicate/path conflicts, expected hashes, byte limits, journal, backups, trash, rollback, recovery, no recursive directory delete
   - Approval create/approve/deny/consume, one-shot semantics, TTL expiry, paramsHash mismatch, missing/corrupt records, approvals disabled, CLI formatting, approval id not logged
   - UI token generation/comparison, UI RPC log fields (no ids/params/token), static asset path safety, and manual browser smoke for token consumption/approval visibility
+  - Control-stdio ready-line format/escaping, once-only ready, `shutdown`, stdin EOF, dispose, token not logged, and a real CLI spawn/shutdown integration test
+  - Windows tray C# tests: protocol validation/non-loopback rejection/token not echoed, settings parsing, autostart command, supervisor start/ready/stop, malformed ready, startup timeout, early exit, missing Node; manual tray menu smoke for Open UI/Stop/Restart/Start at login/Exit
   - Direct `file_write`/`file_patch` approval (`APPROVAL_REQUIRED`, approve, retry, one-shot), ChangeSet single-approval/no double-consume, read `approval` rejected by config
   - `workspace_status` live revalidation, unavailable reporting, v5 permissions, task counts
   - `workspace_context` root/target AGENTS.md, README, explicit files, per-file errors, Git status, agent/task metadata, budget/cursor, first-page `workspace` summary, no absolute paths, no full traversal
@@ -368,12 +390,12 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 - Phase 2 first slice v0.4.0 is complete: file-backed task persistence (`<dataDir>/tasks`), task logs/results/list/cancel tools, FIFO queue, idempotency, restart recovery, and Bridge-managed sessions (`<dataDir>/sessions`) with six session tools when the Agent is enabled. v0.5.0 added a **partial Desktop Handoff** slice: official Desktop discovery, native session create/queue/read, open request (unconfirmed), file fallback, config v6 and workspace `desktop` permissions. There is no SQLite and no task event stream.
 - Phase 2 remaining scope is Command/process work: fixed command profiles, process-tree/log capture, stronger retention/pruning policy, and real OpenCode native-session verification. Command tools are **not implemented**; `command.*` permissions remain placeholders. No task/session disk pruning exists.
 - Phase 3 is artifact work: artifact read/upload tools and policy enforcement. `artifact.read`/`artifact.upload` config fields are placeholders only; **no artifact tools exist**.
-- Phase 4 is governance/sandbox work. v0.6.0 implements only an **early, limited local UI slice** (approvals, read-only monitoring, and workspace registration/permission administration). The remaining Phase 4 work — complete approval UI with attribution/audit, multi-user/TLS, OS sandbox, general policy administration, and productization — does not exist.
+- Phase 4 is governance/sandbox work. v0.6.0 added an **early, limited local UI slice**, and v0.7.0 adds an optional **Windows tray** productization slice. Together they cover approvals/monitoring/workspace admin plus start/stop/restart/UI access from the notification area. The remaining Phase 4 work — complete approval UI with attribution/audit, multi-user/TLS, OS sandbox, general policy administration, installer/signing/auto-update, and cross-platform desktop integration — does not exist.
 - Before each new phase begins, define: goals, non-goals, threat model updates, acceptance criteria, migration/compatibility strategy, and documentation update plan.
 - A new phase must not break the behavior of already released configuration versions; configuration structure changes require a version number and migration logic. Older versions are only migrated in memory; do not silently rewrite user files.
 - At the end of each phase, run typecheck/lint/test/build, update README, related docs, and the roadmap, and distinguish "implemented and verified", "documented but unverified", and "future plans".
 - Do not pretend functionality exists with placeholder tools, empty schemas, or untested configuration fields.
-- v0.6.0 has config v6, local approvals, a limited local Web UI (approvals, monitoring, live workspace registration/permission admin), 27/33/39 tools, the OpenCode adapter, file-backed task/session/handoff stores, Bridge sessions, and partial Desktop Handoff. Do not document Command, Artifact, Audit, Event dispatcher, SQLite, task/session disk pruning, Git write, complete approval UI, or multiple Agents as implemented. Do not claim native session resume, composer draft write, navigation confirmation, real Desktop UI acceptance, or real ChatGPT invocation is verified.
+- v0.7.0 has config v6, local approvals, a limited local Web UI (approvals, monitoring, live workspace registration/permission admin), an optional Windows tray supervisor, 27/33/39 tools, the OpenCode adapter, file-backed task/session/handoff stores, Bridge sessions, and partial Desktop Handoff. Do not document Command, Artifact, Audit, Event dispatcher, SQLite, task/session disk pruning, Git write, complete approval UI, installer/signing/auto-update, cross-platform tray, or multiple Agents as implemented. Do not claim native session resume, composer draft write, navigation confirmation, real Desktop UI acceptance, automated tray menu interaction, or real ChatGPT invocation is verified.
 
 ## 9. Documentation Discipline
 
@@ -390,7 +412,7 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 - Do not put real tokens, runtime keys, approval ids, internal registry URLs, or user environment paths in documentation, examples, or commands.
 - `bun.lock` must use the public `registry.npmjs.org`; do not commit corporate registry URLs or registry tokens.
 - Do not claim that online Tunnel, ChatGPT discovery/invocation, or macOS/Linux runtime has been verified unless it was actually executed and evidence recorded.
-- Do not claim that OpenCode `build` full tasks, a complete approval UI/audit system, or sandboxing have been verified; only document what was actually executed. The v0.6.0 UI is verified only for the documented local approvals/monitoring/workspace-admin flow, not for task/session data or multi-user governance.
+- Do not claim that OpenCode `build` full tasks, a complete approval UI/audit system, or sandboxing have been verified; only document what was actually executed. The v0.7.0 UI is verified only for the documented local approvals/monitoring/workspace-admin flow, not for task/session data or multi-user governance. The Windows tray is verified for its control channel, supervisor tests, build, and a process-level smoke; do not claim the WinForms menu was automated or macOS/Linux tray support exists.
 - Do not claim that local file-backed approvals are encrypted, tamper-proof, or an audit system.
 
 ## 10. Pre-Commit Checklist
@@ -400,10 +422,12 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 - [ ] `bun run lint` passes (does not include Markdown)
 - [ ] `bun run test` passes, and new behavior has tests
 - [ ] `bun run build` passes (if runtime code is involved)
+- [ ] `bun run tray:build` and `bun run tray:test` pass if the Windows tray changed
 - [ ] No secrets, real credentials, approval ids, internal registry URLs, or user absolute paths introduced
 - [ ] `bun.lock` still uses only the public `registry.npmjs.org`
-- [ ] Documentation matches the actual CLI/configuration/tools (currently 27 default / 33 Agent-or-Desktop / 39 both, configuration v6, version 0.6.0)
+- [ ] Documentation matches the actual CLI/configuration/tools (currently 27 default / 33 Agent-or-Desktop / 39 both, configuration v6, version 0.7.0)
 - [ ] Verification status is not exaggerated; unverified items are clearly marked
 - [ ] Approval/ChangeSet docs state the local plaintext store, best-effort rollback, soft delete/trash, and residual TOCTOU risks
 - [ ] UI docs state loopback-only, per-start token, no Tunnel exposure, no audit/multi-user/TLS, live workspace apply (no restart), and the manual browser verification status
+- [ ] Windows tray docs state the token/stdin boundary, Job Object cleanup, per-user HKCU autostart, no installer/signing/auto-update/embedded browser, manual menu verification, and Windows-only scope
 - [ ] No recursive/destructive delete commands were used, and temporary file cleanup follows section 0

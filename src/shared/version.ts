@@ -5,7 +5,7 @@
  * version against this constant.
  */
 export const APP_NAME = "agent-bridge";
-export const VERSION = "0.6.0";
+export const VERSION = "0.7.0";
 
 /** Protocol revisions advertised by the health snapshot. */
 export const MODERN_PROTOCOL_VERSION = "2026-07-28";
