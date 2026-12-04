@@ -2,6 +2,7 @@
 param(
     [string]$NodeExePath,
     [string]$TunnelClientExePath,
+    [string]$CloudflaredExePath,
     [string]$NodeVersion = "22.19.0",
     [string]$TunnelClientVersion = "v0.0.22",
     [string]$NodeLicensePath,
@@ -237,6 +238,7 @@ function Find-Iscc {
 
     $programFilesX86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
     $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
+    $localAppData = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
     $candidates = @()
     if (-not [string]::IsNullOrWhiteSpace($programFilesX86)) {
         $candidates += Join-Path $programFilesX86 "Inno Setup 6\ISCC.exe"
@@ -244,6 +246,10 @@ function Find-Iscc {
 
     if (-not [string]::IsNullOrWhiteSpace($programFiles)) {
         $candidates += Join-Path $programFiles "Inno Setup 6\ISCC.exe"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($localAppData)) {
+        $candidates += Join-Path $localAppData "Programs\Inno Setup 6\ISCC.exe"
     }
 
     foreach ($candidate in $candidates) {
@@ -392,6 +398,7 @@ else {
 
 Write-Step "Staging tunnel-client"
 $tunnelDestination = Join-Path $bridgeDirectory "tunnel-client.exe"
+$cloudflaredDestination = Join-Path $bridgeDirectory "cloudflared.exe"
 $tunnelLicenseDestination = Join-Path $bridgeDirectory "LICENSE.tunnel-client.txt"
 $releaseBaseUrl = "https://github.com/openai/tunnel-client/releases/download/$TunnelClientVersion"
 $tunnelAssetName = "tunnel-client-$TunnelClientVersion-windows-amd64.zip"
@@ -427,6 +434,38 @@ else {
 
         Extract-ZipEntry -Entry $entry -Destination $tunnelDestination
         Write-Host "Extracted tunnel-client.exe from $tunnelAssetName"
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+
+Write-Step "Staging cloudflared companion"
+if (-not [string]::IsNullOrWhiteSpace($CloudflaredExePath)) {
+    Assert-File -Path $CloudflaredExePath -Description "The cloudflared executable"
+    Copy-Item -LiteralPath $CloudflaredExePath -Destination $cloudflaredDestination -Force
+    Write-Host "Copied cloudflared from $CloudflaredExePath"
+}
+elseif (-not [string]::IsNullOrWhiteSpace($TunnelClientExePath)) {
+    $siblingCloudflared = Join-Path (Split-Path -Parent $TunnelClientExePath) "cloudflared.exe"
+    if (-not (Test-Path -LiteralPath $siblingCloudflared -PathType Leaf)) {
+        throw "cloudflared.exe was not found beside the supplied tunnel-client. Pass -CloudflaredExePath with the official companion."
+    }
+    Copy-Item -LiteralPath $siblingCloudflared -Destination $cloudflaredDestination -Force
+    Write-Host "Copied cloudflared from $siblingCloudflared"
+}
+else {
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($tunnelZip)
+    try {
+        $entry = $archive.Entries |
+            Where-Object { $_.Name -ieq "cloudflared.exe" } |
+            Select-Object -First 1
+        if ($null -eq $entry) {
+            throw "The archive '$tunnelZip' does not contain cloudflared.exe; the bundled tunnel runtime is incomplete."
+        }
+
+        Extract-ZipEntry -Entry $entry -Destination $cloudflaredDestination
+        Write-Host "Extracted cloudflared.exe from $tunnelAssetName"
     }
     finally {
         $archive.Dispose()
@@ -479,6 +518,7 @@ else {
 Write-Step "Verifying staged executables"
 Assert-ExecutableVersion -FilePath $nodeDestination -Label "Node.js"
 Assert-ExecutableVersion -FilePath $tunnelDestination -Label "tunnel-client"
+Assert-ExecutableVersion -FilePath $cloudflaredDestination -Label "cloudflared"
 
 Write-Step "Installing production dependencies into the staged bridge"
 Invoke-External -FilePath $bunExe -Arguments @(

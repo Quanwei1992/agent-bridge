@@ -6,7 +6,7 @@ All notable changes to Agent Bridge are documented here.
 
 ### Added
 
-- **Windows installer** (`AgentBridgeSetup-0.8.0-x64.exe`): per-user install, desktop/Start Menu shortcuts, bundled Node 22 and official `tunnel-client`, optional launch, uninstaller that preserves user data.
+- **Windows installer** (`AgentBridgeSetup-0.8.0-x64.exe`): per-user install, desktop/Start Menu shortcuts, bundled Node 22 and official `tunnel-client`/`cloudflared`, optional launch, uninstaller that preserves user data.
 - **UI Setup page** for first-run/ongoing configuration of Secure MCP Tunnel, workspace, OpenCode Agent, and Desktop Handoff. Runtime keys are write-only and never returned by the UI/health.
 - **In-process live config reload**: Tunnel/Workspace/Agent/Desktop changes rebuild the service graph and swap the MCP handler while keeping the HTTP listener and per-start UI token. Active tasks block apply with `BRIDGE_BUSY`.
 - **Tunnel degradation**: `start --keep-running-on-tunnel-failure`, used by the tray, keeps the local UI/health endpoint available when credentials or the bundled client fail.
@@ -22,7 +22,8 @@ All notable changes to Agent Bridge are documented here.
 ### Limitations
 
 - The installer/tray are unsigned; no code signing, auto-update, Windows service, TLS, or multi-user isolation.
-- Installer build, clean-VM install, and bundled tunnel-client execution still need manual verification; real Tunnel/ChatGPT connectivity remains unverified.
+- Installer was built locally and silently installed to a temporary directory; clean-VM install, desktop-shortcut/first-run browser smoke, uninstall data preservation, and real Tunnel/ChatGPT connectivity still need manual verification.
+- The installer bundles the official `cloudflared.exe` companion alongside `tunnel-client.exe`; the download path was verified manually against official SHA-256 sums, while the scripted download path is blocked by the corporate proxy in this environment.
 - MCP clients that cache tools must refresh after enabling/disabling Agent or Desktop Handoff.
 - Runtime keys and config remain plaintext local files; the UI does not provide secure storage.
 

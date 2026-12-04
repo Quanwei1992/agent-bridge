@@ -1,18 +1,18 @@
 # Roadmap
 
-This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.8.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, a **limited local Web UI** slice (approvals, monitoring, workspace configuration, first-run Setup), an optional **Windows tray** companion, and a **per-user Windows installer** with bundled Node/tunnel-client. Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
+This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.8.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, a **limited local Web UI** slice (approvals, monitoring, workspace configuration, first-run Setup), an optional **Windows tray** companion, and a **per-user Windows installer** with bundled Node/tunnel-client/cloudflared. Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
 
-**Current status (v0.8.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is served by `agb start` by default (`--no-ui` disables), loopback-only, and covers approvals, monitoring, live workspace registration/permission administration, and Setup for Tunnel/Agent/Desktop. Setup changes rebuild services in place without changing the HTTP listener or UI token. The optional Windows tray supervises the headless `--control-stdio` mode, opens the existing UI, and the installer bundles Node and tunnel-client. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
+**Current status (v0.8.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is served by `agb start` by default (`--no-ui` disables), loopback-only, and covers approvals, monitoring, live workspace registration/permission administration, and Setup for Tunnel/Agent/Desktop. Setup changes rebuild services in place without changing the HTTP listener or UI token. The optional Windows tray supervises the headless `--control-stdio` mode, opens the existing UI, and the installer bundles Node, tunnel-client, and its cloudflared companion. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
 
 ## 0.1 v0.8.0 Installer, Setup UI, Live Reload (Implemented, Partially Verified)
 
 | Capability | Implementation |
 | --- | --- |
-| Installer | Per-user Inno Setup script; bundled Node/tunnel-client; desktop/Start Menu shortcuts; init-if-missing; data-preserving uninstall |
+| Installer | Per-user Inno Setup script; bundled Node/tunnel-client/cloudflared; desktop/Start Menu shortcuts; init-if-missing; data-preserving uninstall |
 | Setup UI | Tunnel ID/runtime key/proxy, workspace path/preset, OpenCode Agent, Desktop Handoff; runtime key write-only |
 | Live reload | New `BridgeServices` graph and MCP handler swap; HTTP listener/UI token stable; `BRIDGE_BUSY` guard for active tasks |
 | Tunnel manager | Live stop/start/apply; bad credentials keep local UI/health available; bundled client resolution |
-| Verification | Typecheck/lint/Vitest/build pass; installer build/clean-VM install and real Tunnel/ChatGPT remain unverified |
+| Verification | Typecheck/lint/Vitest/build pass; installer built and silently installed to a temporary directory with `/health`/`/ui` smoke; clean-VM install, uninstall data preservation, and real Tunnel/ChatGPT remain unverified |
 
 
 

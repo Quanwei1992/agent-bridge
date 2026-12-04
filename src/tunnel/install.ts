@@ -37,6 +37,8 @@ export interface InstallTunnelResult {
   readonly version: string;
   readonly sha256: string;
   readonly downloaded: boolean;
+  /** Windows releases bundle the Cloudflare companion beside tunnel-client.exe. */
+  readonly cloudflaredPath?: string;
 }
 
 function platformName(platform: NodeJS.Platform): string {
@@ -247,8 +249,7 @@ function checksumFor(text: string, filename: string): string | undefined {
   return undefined;
 }
 
-function extractBinary(zip: Uint8Array, platform: NodeJS.Platform): Uint8Array {
-  const wanted = platform === "win32" ? "tunnel-client.exe" : "tunnel-client";
+function extractArchiveEntry(zip: Uint8Array, wanted: string): Uint8Array | undefined {
   let files: Record<string, Uint8Array>;
   try {
     files = unzipSync(zip, {
@@ -262,18 +263,45 @@ function extractBinary(zip: Uint8Array, platform: NodeJS.Platform): Uint8Array {
   }
 
   const entry = Object.entries(files).find(([name]) => basename(name) === wanted);
-  if (entry === undefined) {
+  return entry?.[1];
+}
+
+function extractBinary(zip: Uint8Array, platform: NodeJS.Platform): Uint8Array {
+  const wanted = platform === "win32" ? "tunnel-client.exe" : "tunnel-client";
+  const binary = extractArchiveEntry(zip, wanted);
+  if (binary === undefined) {
     throw new BridgeError(`tunnel-client archive does not contain ${wanted}.`, {
       code: "TUNNEL_ARCHIVE_INVALID",
     });
   }
-  return entry[1];
+  return binary;
+}
+
+function writeExecutable(directory: string, name: string, binary: Uint8Array): string {
+  const target = join(directory, name);
+  const temporary = join(directory, `.${name}-${process.pid}-${Date.now()}.tmp`);
+  try {
+    writeFileSync(temporary, binary, { mode: 0o755, flag: "wx" });
+    renameSync(temporary, target);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw new BridgeError("Could not write tunnel-client to the local bin directory.", {
+      code: "TUNNEL_INSTALL_FAILED",
+      cause: error,
+    });
+  }
+  return target;
 }
 
 /**
  * Downloads the official tunnel-client release for the current platform,
- * verifies it against SHA256SUMS.txt, extracts only the executable and writes it
- * atomically into the local Agent Bridge bin directory.
+ * verifies it against SHA256SUMS.txt, extracts the executables and writes them
+ * atomically into the local Agent Bridge bin directory. Windows releases also
+ * include the cloudflared companion used by tunnel-client.
  */
 export async function installTunnel(
   options: InstallTunnelOptions = {},
@@ -288,6 +316,12 @@ export async function installTunnel(
     targetDirectory,
     platform === "win32" ? "tunnel-client.exe" : "tunnel-client",
   );
+  const cloudflaredTarget =
+    platform === "win32" ? join(targetDirectory, "cloudflared.exe") : undefined;
+  const existingCloudflared =
+    cloudflaredTarget !== undefined && existsSync(cloudflaredTarget)
+      ? { cloudflaredPath: cloudflaredTarget }
+      : {};
 
   if (options.force !== true && existsSync(target)) {
     const probe = await probeCommand(target, ["--version"], { timeoutMs: 5_000 });
@@ -305,6 +339,7 @@ export async function installTunnel(
         version: existingVersion.replace(/^v/, ""),
         sha256: "",
         downloaded: false,
+        ...existingCloudflared,
       };
     }
 
@@ -315,6 +350,7 @@ export async function installTunnel(
         version: desired,
         sha256: "",
         downloaded: false,
+        ...existingCloudflared,
       };
     }
   }
@@ -348,20 +384,14 @@ export async function installTunnel(
   }
 
   mkdirSync(targetDirectory, { recursive: true, mode: 0o700 });
-  const temporary = join(targetDirectory, `.tunnel-client-${process.pid}-${Date.now()}.tmp`);
-  try {
-    writeFileSync(temporary, binary, { mode: 0o755, flag: "wx" });
-    renameSync(temporary, target);
-  } catch (error) {
-    try {
-      rmSync(temporary, { force: true });
-    } catch {
-      // Best-effort cleanup.
+  writeExecutable(targetDirectory, basename(target), binary);
+
+  let cloudflaredPath: string | undefined;
+  if (cloudflaredTarget !== undefined) {
+    const cloudflared = extractArchiveEntry(zip, "cloudflared.exe");
+    if (cloudflared !== undefined && cloudflared.byteLength >= 1024) {
+      cloudflaredPath = writeExecutable(targetDirectory, "cloudflared.exe", cloudflared);
     }
-    throw new BridgeError("Could not write tunnel-client to the local bin directory.", {
-      code: "TUNNEL_INSTALL_FAILED",
-      cause: error,
-    });
   }
 
   if (options.verifyExecutable !== false) {
@@ -373,5 +403,11 @@ export async function installTunnel(
     }
   }
 
-  return { path: target, version: tag, sha256: actual, downloaded: true };
+  return {
+    path: target,
+    version: tag,
+    sha256: actual,
+    downloaded: true,
+    ...(cloudflaredPath === undefined ? {} : { cloudflaredPath }),
+  };
 }

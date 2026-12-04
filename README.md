@@ -4,11 +4,11 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge (Windows installer or source) → create a Tunnel and runtime key in the OpenAI Platform → run the installer's local Setup page or `agb setup` → start the service → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.8.0**. Adds the **Windows installer**, a **bundled Node/tunnel-client runtime**, and a local **Setup** page that can configure Tunnel, Workspace, OpenCode Agent, and Desktop Handoff from zero and apply them through an in-process service reload without restarting the UI. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, live workspace registration/permission administration, and first-run setup. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
+> Current version: **0.8.0**. Adds the **Windows installer**, a **bundled Node/tunnel-client/cloudflared runtime**, and a local **Setup** page that can configure Tunnel, Workspace, OpenCode Agent, and Desktop Handoff from zero and apply them through an in-process service reload without restarting the UI. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, live workspace registration/permission administration, and first-run setup. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
 
 ## 0. What Is New in 0.8.0
 
-- **Single Windows installer**: `AgentBridgeSetup-0.8.0-x64.exe` installs per-user under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and bundles Node 22 and the official `tunnel-client`.
+- **Single Windows installer**: `AgentBridgeSetup-0.8.0-x64.exe` installs per-user under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and bundles Node 22 and the official `tunnel-client`/`cloudflared`.
 - **Bundled runtime**: the installed app does not require Node.js or a separately installed tunnel-client. The tray detects `<install>\bridge\node.exe`, and the app resolves `<install>\bridge\tunnel-client.exe` before `%APPDATA%\agent-bridge\bin` and PATH.
 - **UI Setup from zero**: a new Setup page writes the same v6 `config.json` as the CLI and can configure Tunnel ID/runtime key/proxy, a workspace path/preset, OpenCode Agent, and Desktop Handoff. The runtime key is write-only and is never returned by the UI or health.
 - **Live config apply**: Setup changes build a fresh `BridgeServices` graph and swap the MCP handler in place, keeping the HTTP listener and per-start UI token. No tray restart or browser re-authentication is required.
@@ -138,7 +138,7 @@ Build or download the per-user installer, then run it:
 AgentBridgeSetup-0.8.0-x64.exe
 ```
 
-It installs under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and includes Node 22, `tunnel-client`, the compiled server/Web UI, and the optional tray. It does **not** require a separate Node.js installation.
+It installs under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and includes Node 22, `tunnel-client`, `cloudflared`, the compiled server/Web UI, and the optional tray. It does **not** require a separate Node.js installation.
 
 To build it from source (requires Inno Setup 6):
 
@@ -313,7 +313,7 @@ bun run tray:build
 desktop\windows-tray\bin\Release\net48\AgentBridgeTray.exe
 ```
 
-The installer bundles Node 22 and `tunnel-client`; a source checkout still requires .NET Framework 4.8 (included with Windows 10/11) and Node.js on PATH, or paths selected in **Settings**. The tray is unsigned; **Start at login** is opt-in and per-user. It never starts `tunnel-client` or OpenCode directly, never stores the UI token, and does not expose the UI through the Tunnel. See [`docs/windows-tray.md`](docs/windows-tray.md).
+The installer bundles Node 22, `tunnel-client`, and `cloudflared`; a source checkout still requires .NET Framework 4.8 (included with Windows 10/11) and Node.js on PATH, or paths selected in **Settings**. The tray is unsigned; **Start at login** is opt-in and per-user. It never starts `tunnel-client` or OpenCode directly, never stores the UI token, and does not expose the UI through the Tunnel. See [`docs/windows-tray.md`](docs/windows-tray.md).
 
 Check status:
 
@@ -455,11 +455,13 @@ Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
 - `bun run lint`: passed, 183 files checked
-- `bun run test`: passed, 53 test files / 473 tests
+- `bun run test`: passed, 53 test files / 474 tests
 - `bun run build`: passed (server + `dist/web` Vite bundle)
-- `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors (alternate output path; the default `bin\Release\net48` was locked by a pre-existing tray process)
+- `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors
 - `dotnet vstest` on the built tray tests: passed, 24 tests
-- Installer: partial staging run with local Node/tunnel-client binaries passed staging, executable checks and production dependency install; Inno Setup 6/network were unavailable, so no setup EXE was produced.
+- Installer: built `build\installer\AgentBridgeSetup-0.8.0-x64.exe` (48,950,795 bytes, SHA-256 `8ac6ef70f8bb9aed4852e01022bcec1266530ce7aafc32e8e5a5e02601056cd9`) with Inno Setup 6.7.4 and locally supplied official Node/tunnel-client/cloudflared binaries.
+- Installer silent install: passed to a temporary per-user directory with temporary `AGENT_BRIDGE_HOME`/port; installed Node 22.19.0, tunnel-client 0.0.22, cloudflared 2026.10.2; the installed payload returned the 0.8.0 ready line, `/health` 200, `/ui` 200, and clean shutdown.
+- Installer clean-VM install, desktop-shortcut/first-run browser smoke, and uninstall data preservation: not yet executed.
 - Process-level Windows tray smoke (v0.7.0 evidence): started the tray with a temporary data home/port, `/health` returned `agent-bridge 0.7.0`, and force-closing the tray removed the child process and health endpoint via the Job Object. **The tray menu items were not clicked through in automated verification.**
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed

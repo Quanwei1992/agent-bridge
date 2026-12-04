@@ -52,10 +52,9 @@ Source: "{#StageDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\bridge\*"; DestDir: "{app}\bridge"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]
-; Remove only the "Start at login" Run value written by the tray, in both
-; registry views. User data under %APPDATA% is intentionally preserved.
+; Remove only the "Start at login" Run value written by the tray. User data
+; under %APPDATA% is intentionally preserved. HKCU is not registry-redirected.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "AgentBridgeTray"; Flags: uninsdeletevalue
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "AgentBridgeTray"; Flags: uninsdeletevalue 64bit
 
 [Icons]
 Name: "{autoprograms}\Agent Bridge\Agent Bridge"; Filename: "{app}\AgentBridgeTray.exe"; Parameters: "--open-ui"; WorkingDir: "{app}"

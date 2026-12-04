@@ -2,7 +2,7 @@
 
 This document explains how to connect Agent Bridge to ChatGPT using OpenAI Secure MCP Tunnel. The current implementation has **`agent-bridge start` supervise `tunnel-client`**: you only enter the tunnel details on first run, and afterwards a single command starts everything.
 
-Verification status: local `tunnel-client v0.0.21` has been detected; auto-install has been verified against the official `v0.0.22` release; the v0.8.0 installer build is scripted to bundle the pinned release but clean-VM install is not yet verified. Online Tunnel/ChatGPT remains unverified, and the current environment has no real tunnel ID, runtime key, or account permissions. Do not claim that it is "connected".
+Verification status: local `tunnel-client v0.0.21` has been detected; auto-install has been verified against the official `v0.0.22` release; the v0.8.0 installer was built with the pinned `tunnel-client`/`cloudflared` and silently installed to a temporary directory, but clean-VM install and online Tunnel/ChatGPT remain unverified. The current environment has no real tunnel ID, runtime key, or account permissions. Do not claim that it is "connected".
 
 ## 1. The Simplest Flow
 
@@ -27,8 +27,8 @@ Auto-install does the following:
 - Reads the latest GitHub release (currently `v0.0.22`)
 - Downloads the ZIP for the current platform
 - Verifies SHA-256 against the official `SHA256SUMS.txt`
-- Extracts only the `tunnel-client` executable and does not execute any other file in the archive
-- Writes `%APPDATA%\agent-bridge\bin\tunnel-client.exe`
+- Extracts the `tunnel-client` executable and, on Windows, the official `cloudflared.exe` companion; it does not execute any other file in the archive
+- Writes `%APPDATA%\agent-bridge\bin\tunnel-client.exe` and, when present in the release, `cloudflared.exe` beside it
 - Updates `tunnel.command` in an existing configuration
 
 Install a specific version or force an update:

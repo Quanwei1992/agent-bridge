@@ -1,6 +1,6 @@
 # Windows Installer (v0.8.0)
 
-**Status: ⚠️ Scripts implemented and partially exercised (staging, production dependencies, Node/tunnel-client execution checks); the final Inno Setup compile and clean-VM install still need a machine with Inno Setup 6 and network access (or local license/binary overrides). A GitHub Actions workflow is included but has not been executed in this repository yet.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
+**Status: ✅ Locally built and silently installed to a temporary per-user directory; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual. The GitHub Actions workflow is included but not yet executed.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
 
 ## 1. Scope
 
@@ -10,6 +10,7 @@
 - `app.ico` and `agb.cmd`;
 - `bridge\node.exe` (Node.js 22.19.0 x64);
 - `bridge\tunnel-client.exe` (official tunnel-client release, pinned);
+- `bridge\cloudflared.exe` (official companion from the same pinned release);
 - `bridge\dist` (server and built Web UI);
 - `bridge\node_modules` (production dependencies only);
 - `bridge\package.json`, `LICENSE`, and the Node/tunnel-client license files.
@@ -31,7 +32,7 @@ Prerequisites:
 - Bun >= 1.3 and the repository dependencies;
 - .NET SDK for the tray;
 - Inno Setup 6 (`ISCC.exe`);
-- network access to the Node.js and tunnel-client release assets, or local `-NodeExePath` / `-TunnelClientExePath` overrides. When using local binaries, also provide `-NodeLicensePath` and `-TunnelClientLicensePath` unless the build can fetch the upstream license; the build fails rather than silently omitting a license.
+- network access to the Node.js and tunnel-client release assets, or local `-NodeExePath` / `-TunnelClientExePath` / `-CloudflaredExePath` overrides. When using local binaries, also provide `-NodeLicensePath` and `-TunnelClientLicensePath` unless the build can fetch the upstream license; the build fails rather than silently omitting a license. For a local tunnel-client, `cloudflared.exe` must be supplied or present beside it.
 
 ```powershell
 bun install
@@ -79,13 +80,14 @@ The runtime key is entered only in the Setup page, is stored in the plaintext lo
 
 | Item | Status |
 | --- | --- |
-| Installer scripts and payload layout | ⚠️ Partial run: staging, production dependency install, and Node/tunnel-client `--version` checks passed with local binaries; Inno Setup 6 was not installed, so no setup EXE was produced |
+| Installer compile | ✅ Inno Setup 6.7.4 built `build\installer\AgentBridgeSetup-0.8.0-x64.exe`, 48,950,795 bytes; SHA-256 `8ac6ef70f8bb9aed4852e01022bcec1266530ce7aafc32e8e5a5e02601056cd9` |
+| Silent per-user install | ✅ Installed to a temporary directory with `AGENT_BRIDGE_HOME`/port overrides; installed Node 22.19.0, tunnel-client 0.0.22, cloudflared 2026.10.2; config created; payload `start --local --control-stdio` returned version 0.8.0, `/health` 200, `/ui` 200, shutdown exit 0 |
 | GitHub Actions installer build | ⚠️ Workflow added; not yet executed in this repository |
-| Node and tunnel-client checksum verification | ⚠️ Script implemented; release downloads could not be exercised because the environment proxy returns 407 |
-| Tray build/tests | ✅ | Alternate-output `dotnet build` 0 warnings/errors; `dotnet vstest` 24/24 passed. Default `bin\Release\net48` was locked by a pre-existing tray process during this run. |
-| Clean Windows install without Node/tunnel-client | ❌ Not yet executed |
+| Node and tunnel-client integrity | ⚠️ Node ZIP and tunnel-client ZIP SHA-256 were verified manually against official sums; the build's own download path could not be exercised because the environment proxy returns 407 |
+| Tray build/tests | ✅ `dotnet build` 0 warnings/errors; `dotnet vstest` 24/24 passed |
+| Clean Windows install without Node/tunnel-client | ❌ Not yet executed (payload contains both; temporary install used this machine) |
 | Desktop shortcut and first-run Setup page | ❌ Not yet executed |
-| Uninstall keeps `%APPDATA%\agent-bridge` | ❌ Not yet executed |
+| Uninstall keeps `%APPDATA%\agent-bridge` | ❌ Not executed (uninstaller not run to avoid deleting the temporary install) |
 | Code signing/auto-update | ❌ Not implemented |
 
 Do not claim the installer is signed, verified on a clean machine, or auto-updating until the corresponding checks have actually run.

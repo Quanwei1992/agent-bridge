@@ -20,7 +20,7 @@ Agent Bridge is a local-first MCP bridge service. The current release is **v0.8.
 - Local Streamable HTTP MCP service (`/mcp`) and health endpoint (`/health`)
 - Local Web UI (served by `start` by default; `--no-ui` disables): `/ui` static React build and `/api/rpc` JSON endpoint on the same loopback server, with a per-start UI token; approvals, monitoring, live workspace registration/permission admin, and Setup for Tunnel/Workspace/Agent/Desktop
 - Optional **Windows tray** (`desktop/windows-tray`, C# WinForms/.NET Framework 4.8): supervises `start --ui --control-stdio --keep-running-on-tunnel-failure`, opens the existing local UI, shows `/health`/tunnel state, and can start at login; adds no MCP tools or configuration fields
-- **Windows installer** (`installer/`): per-user Inno Setup package with Node 22 and the official tunnel-client; desktop shortcut; data-preserving uninstall; unsigned, no auto-update/service. The build must verify Node/tunnel-client SHA-256 and include their upstream license files; do not silently omit a missing license.
+- **Windows installer** (`installer/`): per-user Inno Setup package with Node 22, the official tunnel-client, and its `cloudflared` companion; desktop shortcut; data-preserving uninstall; unsigned, no auto-update/service. The build must verify Node/tunnel-client SHA-256 and include their upstream license files; do not silently omit a missing license or companion.
 - Configuration **v6**: `agents.opencode.desktop`, workspace `desktop` permissions, `agents`, `workspaces`, `security`, `approvals`, `tunnel.runtimeKey`/`command`; v1–v5 files migrate to v6 **in memory**
 - WorkspaceManager, canonical root revalidation, and `allow` / `deny` / `approval` permissions (reads are allow/deny only)
 - Workspace CLI: `workspace add`, `workspace set`, `workspace list`, `workspace remove`; `--preset` / `--write` / `--agent`
@@ -122,7 +122,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/shared/version.ts` | Application name, version, protocol constants, capability list |
 | `src/tunnel/detect.ts` | Detects the configured `tunnel-client --version` |
 | `src/tunnel/supervisor.ts` | Starts/stops `tunnel-client`, environment injection, status, process-tree termination |
-| `src/tunnel/install.ts` | Downloads official releases, SHA-256 verification, ZIP single-file extraction, atomic install |
+| `src/tunnel/install.ts` | Downloads official releases, SHA-256 verification, ZIP extraction (tunnel-client + Windows cloudflared), atomic install |
 | `src/services/process/tree.ts` | Windows/POSIX process-tree termination |
 | `tests/unit/` | Unit tests for configuration, workspace, paths, files, ChangeSets, approvals, context, Git, processes, health, redaction, doctor, OpenCode adapter, TaskManager, TaskStore, SessionService/Store, UI token, tool probing, lockfile |
 | `tests/integration/mcp-http.test.ts` | Real local HTTP, modern/legacy clients, security, token, shutdown, 27-tool default listing |
@@ -210,7 +210,7 @@ Notes:
 - Biome only checks files configured in `biome.json` (TS/JSON, etc.), **not Markdown**. Do not use `bun run lint` as documentation validation.
 - `bun run check` does not include the build; when changes affect release/runtime artifacts, run `bun run build` as well.
 - Tests must actually run. Do not fabricate test passes, tunnel connectivity, or successful ChatGPT calls.
-- Current baseline (2026-12-04, v0.8.0): `bun run typecheck`, `bun run lint` (183 files), `bun run test` (53 test files, 473 passing tests), and `bun run build` all pass. The Windows tray builds with 0 warnings/0 errors and passes 24/24 C# tests when using an alternate output path; a pre-existing `AgentBridgeTray` process locked the default `bin\Release\net48` during this run, so rerun `bun run tray:build`/`bun run tray:test` after closing it. The tray menu and clean-VM installer install remain manual-only.
+- Current baseline (2026-12-04, v0.8.0): `bun run typecheck`, `bun run lint` (183 files), `bun run test` (53 test files, 474 passing tests), and `bun run build` all pass. The Windows tray builds with 0 warnings/0 errors and passes 24/24 C# tests. The per-user installer was built locally with Inno Setup 6.7.4 and silently installed to a temporary directory; the installed payload returned `/health` 200 and `/ui` 200 and shut down cleanly. The tray menu, clean-VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation remain manual-only.
 - `bun.lock` must stay on the public `https://registry.npmjs.org/`; the project-root `.npmrc` only pins the registry and contains no credentials. Do not switch back to a corporate registry.
 - Use only `tests/helpers/temp.ts` for temporary directories; do not use PowerShell recursive deletion.
 
@@ -383,8 +383,8 @@ Notes:
   - OpenCode JSON event parsing, provider errors, missing command, `plan`/`build` arguments, per-run mode, `--archived` for one-off tasks, `--session` for managed sessions, `--auto` absent
   - Workspace preset mapping, `--preset` conflicts with `--write/--agent`, `workspace set`, `--write` grants write+copy, `--agent` grants plan only
   - Non-interactive `setup` v5 writes, approvals defaults, tunnel key/command, duplicate path updates, build protection
-  - OpenCode auto-detection: PATH, Windows `.cmd` skipped, desktop app version directory; setup always downloads tunnel-client
-  - tunnel-client download: SHA-256 verification, ZIP extraction, bad checksum, missing binary, unsupported platform
+  - OpenCode auto-detection: PATH, Windows `.cmd` skipped, desktop app version directory; setup reuses a usable bundled/data-dir tunnel-client
+  - tunnel-client download: SHA-256 verification, ZIP extraction, bad checksum, missing binary, unsupported platform; Windows cloudflared companion extraction when present
   - `TunnelSupervisor` start/stop, environment injection, token header, missing command, abnormal exit, health status
   - Configuration v6 migration (v1–v5 → v6), `runtimeKey` not in health output, reserved command/artifact fields, strict unknown fields
   - Desktop Handoff discovery/auth/native create/queue (`resume:false`)/file fallback/open requested-not-confirmed/info redaction/idempotency/permissions/approvals, and no composer-draft or navigation-confirmation claims

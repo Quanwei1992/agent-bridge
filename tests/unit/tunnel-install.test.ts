@@ -58,6 +58,34 @@ describe("installTunnel", () => {
     expect(new Uint8Array(await readFile(result.path))).toEqual(binary);
   });
 
+  it("extracts the Windows cloudflared companion when present", async () => {
+    const directory = await makeTempDirectory("agent-bridge-phase1-tunnel-install-");
+    tempDirectories.push(directory);
+    const binary = new Uint8Array(2_048).fill(7);
+    const cloudflared = new Uint8Array(2_048).fill(9);
+    const zip = zipSync({
+      "tunnel-client.exe": binary,
+      "cloudflared.exe": cloudflared,
+    });
+    const asset = "tunnel-client-v0.0.22-windows-amd64.zip";
+    const checksums = `${sha256(zip)}  ${asset}\n`;
+
+    const result = await installTunnel({
+      version: "0.0.22",
+      platform: "win32",
+      arch: "x64",
+      targetDirectory: directory,
+      fetchImpl: fetchFor(zip, checksums, asset),
+      verifyExecutable: false,
+    });
+
+    expect(result.cloudflaredPath).toBeDefined();
+    if (result.cloudflaredPath === undefined) throw new Error("expected cloudflared path");
+    expect(new Uint8Array(await readFile(result.cloudflaredPath)).slice(0, 4)).toEqual(
+      cloudflared.slice(0, 4),
+    );
+  });
+
   it("rejects a checksum mismatch", async () => {
     const { directory, zip, checksums, asset } = await fixture();
     const badChecksums = checksums.replace(/.{64}/, "0".repeat(64));

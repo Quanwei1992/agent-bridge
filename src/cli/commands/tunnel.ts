@@ -26,6 +26,9 @@ export function createTunnelCommand(): Command {
           `${result.downloaded ? "Installed" : "Already installed"} tunnel-client ${result.version}\n`,
         );
         process.stdout.write(`  path: ${result.path}\n`);
+        if (result.cloudflaredPath !== undefined) {
+          process.stdout.write(`  cloudflared: ${result.cloudflaredPath}\n`);
+        }
         if (result.sha256.length > 0) {
           process.stdout.write(`  sha256: ${result.sha256}\n`);
         }

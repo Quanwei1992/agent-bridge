@@ -1,6 +1,6 @@
 # Windows Tray (v0.8.0)
 
-**Status: ✅ Implemented and locally verified for the Windows control channel and process supervisor; ⚠️ the WinForms menu itself was not clicked through in the automated verification; the v0.8.0 installer path is scripted but its clean-VM install is not yet verified.** The tray is an optional, Windows-only companion. It does not add MCP tools or configuration fields, and it keeps Agent Bridge **v0.8.0**, configuration **v6**, and the **27/33/39** tool counts unchanged.
+**Status: ✅ Implemented and locally verified for the Windows control channel and process supervisor; ⚠️ the WinForms menu itself was not clicked through in the automated verification; the v0.8.0 installer was built and silently installed to a temporary per-user directory, but clean-VM install and uninstall data-preservation are still unverified.** The tray is an optional, Windows-only companion. It does not add MCP tools or configuration fields, and it keeps Agent Bridge **v0.8.0**, configuration **v6**, and the **27/33/39** tool counts unchanged.
 
 ## 1. Purpose and Scope
 
@@ -24,7 +24,7 @@ Implemented in this slice:
 | Status | `/health` polling every 5 seconds; tunnel state in the tray tooltip/menu |
 | Settings | Tray-only `settings.ini` for `node.exe`, `dist/index.js`, optional data home; never stores the UI token |
 | Login startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, opt-in, no administrator rights |
-| Installer | v0.8.0 per-user Inno Setup package with bundled Node/tunnel-client, desktop shortcut and data-preserving uninstall |
+| Installer | v0.8.0 per-user Inno Setup package with bundled Node/tunnel-client/cloudflared, desktop shortcut and data-preserving uninstall |
 
 Explicit non-goals in v0.8.0:
 
@@ -161,7 +161,7 @@ Environment: Windows 10.0.26100, Node.js 22.19.0, Bun 1.3.10, .NET SDK 10.0.302,
 | Process-level tray smoke | ✅ | v0.7.0 evidence: started `AgentBridgeTray.exe` with a temporary data home and port; `/health` returned `agent-bridge 0.7.0`; force-killing the tray removed the child |
 | Tray menu interaction | ⚠️ | The menu items were built but not clicked through in automated verification; perform a manual Open UI/Stop/Restart/Start at login smoke on Windows |
 | macOS/Linux tray | ❌ Not applicable | Windows-only .NET Framework/WinForms |
-| Installer build/signing/auto-update | ⚠️/❌ | v0.8.0 adds an unsigned per-user Inno Setup package; build and clean-VM install not yet executed here. No signing/auto-update. |
+| Installer build/signing/auto-update | ⚠️/❌ | v0.8.0 installer was built with Inno Setup 6.7.4 and silently installed to a temporary per-user directory; clean-VM install, uninstall data-preservation, and code signing/auto-update remain unverified/not implemented. |
 
 ## 8. Known Limitations
 
