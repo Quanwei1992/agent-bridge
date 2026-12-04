@@ -12,7 +12,7 @@ import {
   permissionsForPreset,
   type WorkspacePreset,
 } from "../../cli/presets.js";
-import { type BridgeConfig, loadConfigFile, saveConfig } from "../../config/index.js";
+import type { BridgeConfig } from "../../config/index.js";
 import {
   parseConfig,
   type WorkspaceConfig,
@@ -23,6 +23,7 @@ import type { SessionService } from "../../sessions/service.js";
 import { BridgeError } from "../../shared/errors.js";
 import type { Logger } from "../../shared/logger.js";
 import { ACTIVE_TASK_STATUSES } from "../../tasks/store-types.js";
+import { ConfigStore } from "../config/config-store.js";
 
 export interface WorkspaceAdminView {
   readonly workspaceId: string;
@@ -67,6 +68,7 @@ export interface WorkspaceAdminServiceOptions {
   readonly taskManager: TaskManager;
   readonly sessionService?: SessionService;
   readonly logger?: Logger;
+  readonly configStore?: ConfigStore;
 }
 
 function samePath(left: string, right: string): boolean {
@@ -106,7 +108,7 @@ function validateName(value: string): string {
  * `applied`/`reloadRequired` report drift for external config edits.
  */
 export class WorkspaceAdminService {
-  private readonly dataDir: string;
+  private readonly configStore: ConfigStore;
   private readonly workspaceManager: WorkspaceManager;
   private readonly taskManager: TaskManager;
   private readonly sessionService: SessionService | undefined;
@@ -114,7 +116,12 @@ export class WorkspaceAdminService {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: WorkspaceAdminServiceOptions) {
-    this.dataDir = resolve(options.dataDir);
+    this.configStore =
+      options.configStore ??
+      new ConfigStore({
+        dataDir: resolve(options.dataDir),
+        ...(options.logger === undefined ? {} : { logger: options.logger }),
+      });
     this.workspaceManager = options.workspaceManager;
     this.taskManager = options.taskManager;
     this.sessionService = options.sessionService;
@@ -130,21 +137,17 @@ export class WorkspaceAdminService {
     return result;
   }
 
-  private context(): { readonly env: NodeJS.ProcessEnv } {
-    return { env: { AGENT_BRIDGE_HOME: this.dataDir } };
-  }
-
   private readConfig(): BridgeConfig {
     try {
-      return loadConfigFile(this.context());
+      return this.configStore.read();
     } catch (error) {
       throw this.safeError(error, "WORKSPACE_CONFIG_UNAVAILABLE");
     }
   }
 
-  private writeConfig(config: BridgeConfig): void {
+  private async writeConfig(config: BridgeConfig): Promise<void> {
     try {
-      saveConfig(config, this.context());
+      await this.configStore.write(config);
     } catch (error) {
       throw this.safeError(error, "WORKSPACE_CONFIG_WRITE_FAILED");
     }
@@ -318,7 +321,7 @@ export class WorkspaceAdminService {
       } catch {
         throw invalid("Workspace permissions are invalid.");
       }
-      this.writeConfig(next);
+      await this.writeConfig(next);
       this.workspaceManager.applyConfig(next);
     } catch (error) {
       throw this.safeError(error, "WORKSPACE_CREATE_FAILED");
@@ -398,7 +401,7 @@ export class WorkspaceAdminService {
     }
 
     try {
-      this.writeConfig(next);
+      await this.writeConfig(next);
       this.workspaceManager.applyConfig(next);
     } catch (error) {
       throw this.safeError(error, "WORKSPACE_UPDATE_FAILED");
@@ -428,7 +431,7 @@ export class WorkspaceAdminService {
 
     try {
       const next = removeWorkspaceFromConfig(config, id);
-      this.writeConfig(next);
+      await this.writeConfig(next);
       this.workspaceManager.applyConfig(next);
     } catch (error) {
       throw this.safeError(error, "WORKSPACE_DELETE_FAILED");

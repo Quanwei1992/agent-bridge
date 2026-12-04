@@ -2,11 +2,22 @@
 
 Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your local project files, bounded project context, and read-only Git information through Secure MCP Tunnel, and delegates coding tasks to a local OpenCode instance.
 
-> **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
+> **One-line flow**: Install Agent Bridge (Windows installer or source) → create a Tunnel and runtime key in the OpenAI Platform → run the installer's local Setup page or `agb setup` → start the service → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.7.0**. Adds an optional **Windows tray** (C# WinForms, .NET Framework 4.8) that starts/stops the headless Bridge, opens the existing local Web UI from the notification area, shows tunnel health, and can start at login. It adds **no MCP tools and no configuration fields**. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
+> Current version: **0.8.0**. Adds the **Windows installer**, a **bundled Node/tunnel-client runtime**, and a local **Setup** page that can configure Tunnel, Workspace, OpenCode Agent, and Desktop Handoff from zero and apply them through an in-process service reload without restarting the UI. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, live workspace registration/permission administration, and first-run setup. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
 
-## 0. What Is New in 0.7.0
+## 0. What Is New in 0.8.0
+
+- **Single Windows installer**: `AgentBridgeSetup-0.8.0-x64.exe` installs per-user under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and bundles Node 22 and the official `tunnel-client`.
+- **Bundled runtime**: the installed app does not require Node.js or a separately installed tunnel-client. The tray detects `<install>\bridge\node.exe`, and the app resolves `<install>\bridge\tunnel-client.exe` before `%APPDATA%\agent-bridge\bin` and PATH.
+- **UI Setup from zero**: a new Setup page writes the same v6 `config.json` as the CLI and can configure Tunnel ID/runtime key/proxy, a workspace path/preset, OpenCode Agent, and Desktop Handoff. The runtime key is write-only and is never returned by the UI or health.
+- **Live config apply**: Setup changes build a fresh `BridgeServices` graph and swap the MCP handler in place, keeping the HTTP listener and per-start UI token. No tray restart or browser re-authentication is required.
+- **Safety guard**: applying setup while a task is queued/running is rejected with `BRIDGE_BUSY`; server/security/approvals/logging settings are not editable from the UI and still require a process restart.
+- **Tunnel degradation**: the tray starts the Bridge with `--keep-running-on-tunnel-failure`, so a bad tunnel key keeps the local UI/health endpoint available for correction.
+- **Tool counts and configuration unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**; configuration remains **v6**.
+- The installer and binaries are **unsigned**; there is no code signing, auto-update, Windows service, TLS, or multi-user isolation. See [`docs/installer.md`](docs/installer.md).
+
+## 0.1 What Was New in 0.7.0
 
 - **Optional Windows tray**: `AgentBridgeTray.exe` runs as a per-user notification-area app and supervises `agent-bridge start --ui --control-stdio`.
 - **Tray menu**: Open UI, status, start, stop, restart, start at login, settings, last error, exit.
@@ -14,10 +25,10 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Process-tree cleanup**: a Windows Job Object with `KILL_ON_JOB_CLOSE` prevents orphaned Bridge/tunnel/Agent processes if the tray exits or crashes; normal Stop uses the graceful control channel first.
 - **No configuration change**: configuration remains **v6**; the tray stores only its own `node.exe`/`dist/index.js` paths and optional data home under `%APPDATA%\AgentBridgeTray`.
 - **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
-- The tray does **not** add an installer, code signing, auto-update, an embedded browser, approval badges, or a Windows service.
+- At 0.7.0 the tray was unsigned and had no installer; v0.8.0 adds the per-user installer described above.
 - See [`docs/windows-tray.md`](docs/windows-tray.md) for the protocol, security boundaries, build flow, and verification evidence.
 
-## 0.1 What Was New in 0.6.0
+## 0.2 What Was New in 0.6.0
 
 - **Local Web UI**: `agb start` serves `/ui` from the same loopback process and port as `/mcp` and `/health` by default; `--no-ui` disables it.
 - **Approvals center**: pending/approved/denied/expired/used lists, details, TTL countdown, **Approve once** and **Deny**. The existing one-shot/TTL/paramsHash semantics are unchanged.
@@ -30,7 +41,7 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
 - See [`docs/web-ui.md`](docs/web-ui.md) for the API, threat model, build flow, and verification evidence.
 
-## 0.2 What Was New in 0.5.0
+## 0.3 What Was New in 0.5.0
 
 - **Desktop Handoff (partial)**: six tools — `agent_desktop_status`, `agent_native_session_create`, `agent_native_session_set_draft`, `agent_native_session_open`, `agent_native_session_info`, `agent_native_session_handoff`.
 - **Tool counts**: **27 default**, **33 with the Agent or Desktop Handoff enabled**, **39 with both**.
@@ -51,7 +62,7 @@ OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep
 - `desktop_draft` is opt-in (`agents.opencode.desktop.allowComposerDraftLink=true`) and creates a **new draft tab**, not a native session with a title. Full prompt content enters a URL and may be retained by Desktop/OS logging; it is disabled by default.
 - The complete "native session + title + composer content + edit + confirmed open" flow requires an OpenCode upstream API or a Desktop extension. Do not describe it as implemented.
 
-## 0.3 What Was New in 0.4.0
+## 0.4 What Was New in 0.4.0
 
 - **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
 - **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
@@ -119,7 +130,28 @@ Ask your workspace administrator if you do not have those permissions. See [`doc
 
 ## 3. Install
 
-Currently installed from source:
+### 3.1 Windows installer
+
+Build or download the per-user installer, then run it:
+
+```text
+AgentBridgeSetup-0.8.0-x64.exe
+```
+
+It installs under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and includes Node 22, `tunnel-client`, the compiled server/Web UI, and the optional tray. It does **not** require a separate Node.js installation.
+
+To build it from source (requires Inno Setup 6):
+
+```powershell
+bun run build
+bun run tray:build
+bun run installer
+# build\installer\AgentBridgeSetup-0.8.0-x64.exe
+```
+
+The installer is unsigned; SmartScreen may warn on first run. It does not auto-update or install a Windows service. See [`docs/installer.md`](docs/installer.md).
+
+### 3.2 Source install
 
 ```powershell
 cd <your agent-bridge repository directory>
@@ -145,6 +177,21 @@ If `agb` is not on PATH, check `npm prefix -g` and add the reported global bin d
 
 ## 4. Setup
 
+### 4.1 Installer / local Web UI first-run
+
+After installing, double-click the desktop shortcut. The tray starts the Bridge and opens the local UI; if no workspace is configured, the UI opens the **Setup** page automatically.
+
+The Setup page can configure:
+
+- Secure MCP Tunnel: enable, Tunnel ID, runtime key (write-only), proxy;
+- Workspace: path, name, preset;
+- OpenCode Agent: enable, detected CLI, plan/build, model;
+- OpenCode Desktop Handoff: enable, detected executable, optional composer draft-link experiment.
+
+Saving applies the changes through an in-process service reload: the HTTP listener and UI token stay the same. Applying while a task is queued/running is rejected. Server/security/approvals/logging changes are not editable here and still require a process restart.
+
+### 4.2 CLI setup
+
 ```powershell
 agb setup
 ```
@@ -166,7 +213,7 @@ OpenCode model (optional):
 Notes:
 
 - **Tunnel ID / runtime key**: enter the Platform values; the runtime key should be a Restricted API key with Tunnels Read + Use.
-- **tunnel-client**: setup always uses/downloads the official installation logic and verifies SHA-256.
+- **tunnel-client**: the installer bundles the official client; a source checkout reuses a bundled/data-directory copy or downloads the official release with SHA-256 verification.
 - **Workspace**: optional; you can add one later.
 - **OpenCode**: auto-detected; press Enter at model to use OpenCode's default model.
 - setup writes configuration **v6**. Existing v1–v5 files are migrated in memory; saving writes v6.
@@ -233,7 +280,7 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.7.0
+Agent Bridge 0.8.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   UI:     http://127.0.0.1:8765/ui/#token=…
@@ -264,7 +311,7 @@ bun run tray:build
 desktop\windows-tray\bin\Release\net48\AgentBridgeTray.exe
 ```
 
-The tray requires .NET Framework 4.8 (included with Windows 10/11) and Node.js on PATH, or paths selected in **Settings**. It is unsigned and has no installer or auto-update yet; **Start at login** is opt-in and per-user. It never starts `tunnel-client` or OpenCode directly, never stores the UI token, and does not expose the UI through the Tunnel. See [`docs/windows-tray.md`](docs/windows-tray.md).
+The installer bundles Node 22 and `tunnel-client`; a source checkout still requires .NET Framework 4.8 (included with Windows 10/11) and Node.js on PATH, or paths selected in **Settings**. The tray is unsigned; **Start at login** is opt-in and per-user. It never starts `tunnel-client` or OpenCode directly, never stores the UI token, and does not expose the UI through the Tunnel. See [`docs/windows-tray.md`](docs/windows-tray.md).
 
 Check status:
 
@@ -385,12 +432,12 @@ the architecture, then list its messages and close it when idle.
 ## 9. Security and Limitations
 
 - The service binds loopback only and validates Host/Origin; the local token is an optional additional shared secret. There is no TLS or multi-user isolation.
-- The Web UI is loopback-only and uses a per-start bearer token in the URL fragment. It must not be exposed through the Tunnel. The token also authorizes workspace registration/permission edits, so treat it as a local config-admin secret. It lives in terminal output and browser `sessionStorage`; it is not an audit or multi-user authorization system.
+- The Web UI is loopback-only and uses a per-start bearer token in the URL fragment. It must not be exposed through the Tunnel. The token also authorizes workspace registration/permission edits plus Tunnel/Agent/Desktop Setup (including replacing the runtime key), so treat it as a local setup/config-admin secret. It lives in terminal output and browser `sessionStorage`; it is not an audit or multi-user authorization system.
 - Remote MCP input and workspace content are untrusted. Path validation is not an OS sandbox; TOCTOU and hard-link risks remain.
 - ChangeSets are not database transactions; rollback and startup recovery are best effort. If rollback fails, the journal is left for recovery and `ROLLBACK_FAILED` is returned.
 - File deletion is a soft delete to local trash, not secure erasure. The trash may contain sensitive content and is not automatically purged.
-- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature or audit log. The v0.7.0 Web UI provides a limited local approval center, not an audit or multi-user console. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
-- The Windows tray is an unsigned per-user companion; it has no installer, code signing, auto-update, or embedded browser. It holds the UI token in memory and hands it to the default browser, so browser history/same-user processes remain residual exposure. It cannot attach to a manually started Bridge or recover that instance's token. The tray does not add an OS sandbox or multi-user isolation.
+- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature or audit log. The v0.6.0+ Web UI provides a limited local approval center, not an audit or multi-user console. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
+- The Windows installer and tray are unsigned per-user components; there is no code signing, auto-update, embedded browser, Windows service, TLS, or multi-user isolation. The installer keeps `%APPDATA%\agent-bridge` data on uninstall. The tray holds the UI token in memory and hands it to the default browser, so browser history/same-user processes remain residual exposure. It cannot attach to a manually started Bridge or recover that instance's token. The tray does not add an OS sandbox or multi-user isolation.
 - The Agent runs with the current user's permissions and may read files outside the workspace. `plan` restricts OpenCode tools, not OS access. `build` is local code execution.
 - **Tasks and sessions are persisted as plaintext local files.** Task metadata/results/logs may contain model output, file content, or prompt fragments; prompts themselves are not stored. The native `ses_` session id is persisted internally. Same-user processes can read these files. There is no audit log or encryption.
 - Restart recovery marks active tasks `interrupted`; it never retries a task with side effects. `maxTasks`/retention only evict in-memory records; task/session directories are not pruned automatically.
@@ -405,12 +452,13 @@ the architecture, then list its messages and close it when idle.
 Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
-- `bun run lint`: passed, 174 files checked
-- `bun run test`: passed, 49 test files / 454 tests
+- `bun run lint`: passed, 183 files checked
+- `bun run test`: passed, 53 test files / 473 tests
 - `bun run build`: passed (server + `dist/web` Vite bundle)
-- `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors
-- `dotnet test desktop/windows-tray/tests/AgentBridgeTray.Tests/AgentBridgeTray.Tests.csproj -c Release`: passed, 18 tests
-- Process-level Windows tray smoke: started the tray with a temporary data home/port, `/health` returned `agent-bridge 0.7.0`, and force-closing the tray removed the child process and health endpoint via the Job Object. **The tray menu items were not clicked through in automated verification.**
+- `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors (alternate output path; the default `bin\Release\net48` was locked by a pre-existing tray process)
+- `dotnet vstest` on the built tray tests: passed, 24 tests
+- Installer: partial staging run with local Node/tunnel-client binaries passed staging, executable checks and production dependency install; Inno Setup 6/network were unavailable, so no setup EXE was produced.
+- Process-level Windows tray smoke (v0.7.0 evidence): started the tray with a temporary data home/port, `/health` returned `agent-bridge 0.7.0`, and force-closing the tray removed the child process and health endpoint via the Job Object. **The tray menu items were not clicked through in automated verification.**
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified

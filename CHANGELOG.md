@@ -2,22 +2,29 @@
 
 All notable changes to Agent Bridge are documented here.
 
-## 0.6.0 — 2026-12-04
+## 0.8.0 — 2026-12-04
 
 ### Added
 
-- Limited local Web UI on the same loopback process/port as MCP: approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration.
-- Per-start UI token in the URL fragment, browser `sessionStorage`, JSON-only `/api/rpc`, Host/Origin checks, CSP, and no CORS.
-- UI workspace administration applies changes live through `WorkspaceManager.applyConfig()`; deletion never deletes workspace files and is blocked while active tasks/sessions exist.
+- **Windows installer** (`AgentBridgeSetup-0.8.0-x64.exe`): per-user install, desktop/Start Menu shortcuts, bundled Node 22 and official `tunnel-client`, optional launch, uninstaller that preserves user data.
+- **UI Setup page** for first-run/ongoing configuration of Secure MCP Tunnel, workspace, OpenCode Agent, and Desktop Handoff. Runtime keys are write-only and never returned by the UI/health.
+- **In-process live config reload**: Tunnel/Workspace/Agent/Desktop changes rebuild the service graph and swap the MCP handler while keeping the HTTP listener and per-start UI token. Active tasks block apply with `BRIDGE_BUSY`.
+- **Tunnel degradation**: `start --keep-running-on-tunnel-failure`, used by the tray, keeps the local UI/health endpoint available when credentials or the bundled client fail.
+- **Bundled runtime resolution**: `tunnel-client` resolves from the bundle before `%APPDATA%\agent-bridge\bin`/PATH; `agb setup` reuses a usable local copy.
+- **Tray UX**: `--open-ui`, repeat-launch UI signaling, bundled Node detection, and a dedicated application icon.
 
 ### Changed
 
-- Configuration remains v6; the UI adds no MCP tools or configuration fields. Tool counts remain 27/33/39.
+- Version bumped to 0.8.0. Configuration remains **v6**; MCP tools remain **27 default / 33 Agent-or-Desktop / 39 both**.
+- The local UI token now also authorizes local Tunnel/Agent/Desktop setup writes; it remains a same-user local bearer secret, not multi-user authentication.
+- Setup changes are applied live; server host/port, security, approvals, and logging remain startup-only.
 
 ### Limitations
 
-- The UI is not an audit system or a multi-user console; it has no TLS, file editing, Agent prompt submission, task cancellation, or Tunnel exposure.
-- The frontend has no automated component/E2E harness; browser verification is manual.
+- The installer/tray are unsigned; no code signing, auto-update, Windows service, TLS, or multi-user isolation.
+- Installer build, clean-VM install, and bundled tunnel-client execution still need manual verification; real Tunnel/ChatGPT connectivity remains unverified.
+- MCP clients that cache tools must refresh after enabling/disabling Agent or Desktop Handoff.
+- Runtime keys and config remain plaintext local files; the UI does not provide secure storage.
 
 ## 0.7.0 — 2026-12-04
 
@@ -40,6 +47,23 @@ All notable changes to Agent Bridge are documented here.
 - The tray cannot attach to a manually started Bridge or recover its UI token.
 - WinForms menu interaction was not automated; only the process-level tray/Job Object smoke was executed.
 - The tray is Windows-only; macOS/Linux tray support is not implemented.
+
+## 0.6.0 — 2026-12-04
+
+### Added
+
+- Limited local Web UI on the same loopback process/port as MCP: approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration.
+- Per-start UI token in the URL fragment, browser `sessionStorage`, JSON-only `/api/rpc`, Host/Origin checks, CSP, and no CORS.
+- UI workspace administration applies changes live through `WorkspaceManager.applyConfig()`; deletion never deletes workspace files and is blocked while active tasks/sessions exist.
+
+### Changed
+
+- Configuration remains v6; the UI adds no MCP tools or configuration fields. Tool counts remain 27/33/39.
+
+### Limitations
+
+- The UI is not an audit system or a multi-user console; it has no TLS, file editing, Agent prompt submission, task cancellation, or Tunnel exposure.
+- The frontend has no automated component/E2E harness; browser verification is manual.
 
 ## 0.5.0 — 2026-12-04
 

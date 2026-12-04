@@ -7,6 +7,7 @@ import {
 } from "../cli/presets.js";
 import type { WorkspacePermissionsConfig } from "../config/schema.js";
 import type { BridgeServices } from "../mcp/services.js";
+import type { SetupApplyInput } from "../services/setup/setup-admin.js";
 import {
   MAX_SESSION_MESSAGE_LIMIT,
   SESSION_ID_PATTERN,
@@ -78,6 +79,12 @@ const STATUS_BY_CODE: Readonly<Record<string, number>> = {
   WORKSPACE_UPDATE_FAILED: 500,
   WORKSPACE_DELETE_FAILED: 500,
   INVALID_PATH: 400,
+  BRIDGE_BUSY: 409,
+  CONFIG_APPLY_UNAVAILABLE: 409,
+  SETUP_APPLY_FAILED: 409,
+  SETUP_AGENT_NOT_FOUND: 409,
+  SETUP_BUILD_ACK_REQUIRED: 400,
+  SETUP_DRAFT_LINK_ACK_REQUIRED: 400,
 };
 
 function invalid(message: string): BridgeError {
@@ -296,6 +303,21 @@ async function dispatch(
     case "workspaces.reload": {
       assertAllowedKeys(params, []);
       return services.workspaceAdminService.reload();
+    }
+
+    case "setup.status": {
+      assertAllowedKeys(params, []);
+      return services.setupAdminService.status();
+    }
+
+    case "setup.apply": {
+      assertAllowedKeys(params, ["tunnel", "workspace", "agent", "desktop"]);
+      for (const key of ["tunnel", "workspace", "agent", "desktop"] as const) {
+        if (params[key] !== undefined && !isRecord(params[key])) {
+          throw invalid("Setup section must be an object.");
+        }
+      }
+      return services.setupAdminService.apply(params as unknown as SetupApplyInput);
     }
 
     case "agents.list": {

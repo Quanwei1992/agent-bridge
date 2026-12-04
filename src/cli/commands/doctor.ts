@@ -19,6 +19,7 @@ import { detectDesktopCommand } from "../../desktop/launcher.js";
 import { probeCommand } from "../../services/process/probe.js";
 import { ConfigError, errorMessage } from "../../shared/errors.js";
 import { detectTunnelClient } from "../../tunnel/detect.js";
+import { resolveTunnelCommand } from "../../tunnel/resolve.js";
 
 type CheckStatus = "PASS" | "WARN" | "FAIL" | "INFO";
 
@@ -257,7 +258,8 @@ async function portCheck(config: BridgeConfig): Promise<DoctorCheck> {
 }
 
 async function tunnelClientCheck(config: BridgeConfig): Promise<DoctorCheck> {
-  const status = await detectTunnelClient(config.tunnel.command);
+  const location = resolveTunnelCommand(config.tunnel.command);
+  const status = await detectTunnelClient(location.path);
   if (status.available) {
     return { status: "PASS", name: "tunnel-client", detail: status.detail };
   }
@@ -265,7 +267,7 @@ async function tunnelClientCheck(config: BridgeConfig): Promise<DoctorCheck> {
   return {
     status: config.tunnel.enabled ? "FAIL" : "INFO",
     name: "tunnel-client",
-    detail: `not found at "${config.tunnel.command}"`,
+    detail: `not found at "${location.path}"`,
   };
 }
 

@@ -4,10 +4,11 @@ import { usePolling } from "./hooks/usePolling.ts";
 import { ApprovalsPage } from "./pages/ApprovalsPage.tsx";
 import { OverviewPage } from "./pages/OverviewPage.tsx";
 import { SessionsPage } from "./pages/SessionsPage.tsx";
+import { SetupPage } from "./pages/SetupPage.tsx";
 import { TasksPage } from "./pages/TasksPage.tsx";
 import { WorkspacesPage } from "./pages/WorkspacesPage.tsx";
 
-type Tab = "overview" | "approvals" | "tasks" | "sessions" | "workspaces";
+type Tab = "overview" | "approvals" | "tasks" | "sessions" | "workspaces" | "setup";
 
 const TABS: ReadonlyArray<{ readonly id: Tab; readonly label: string }> = [
   { id: "overview", label: "Overview" },
@@ -15,6 +16,7 @@ const TABS: ReadonlyArray<{ readonly id: Tab; readonly label: string }> = [
   { id: "tasks", label: "Tasks" },
   { id: "sessions", label: "Sessions" },
   { id: "workspaces", label: "Workspaces" },
+  { id: "setup", label: "Setup" },
 ];
 
 const TITLES: Record<Tab, string> = {
@@ -23,6 +25,7 @@ const TITLES: Record<Tab, string> = {
   tasks: "Tasks",
   sessions: "Sessions",
   workspaces: "Workspaces",
+  setup: "Setup",
 };
 
 function TokenGate(): ReactElement {
@@ -53,6 +56,19 @@ export function App(): ReactElement {
     window.addEventListener("agent-bridge:unauthorized", onUnauthorized);
     return () => window.removeEventListener("agent-bridge:unauthorized", onUnauthorized);
   }, []);
+
+  useEffect(() => {
+    if (!tokenPresent) return;
+    let cancelled = false;
+    void rpc("setup.status")
+      .then((status) => {
+        if (!cancelled && !status.configured) setTab("setup");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenPresent]);
 
   const loadApprovals = useCallback(
     () => rpc("approvals.list", { status: "pending", limit: 500 }),
@@ -117,6 +133,7 @@ export function App(): ReactElement {
         {tab === "tasks" && <TasksPage />}
         {tab === "sessions" && <SessionsPage />}
         {tab === "workspaces" && <WorkspacesPage />}
+        {tab === "setup" && <SetupPage />}
       </main>
     </div>
   );

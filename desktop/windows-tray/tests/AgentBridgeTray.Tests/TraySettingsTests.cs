@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace AgentBridgeTray.Tests
@@ -41,6 +42,14 @@ namespace AgentBridgeTray.Tests
             };
 
             Assert.IsFalse(settings.IsRunnable);
+        }
+
+        [TestMethod]
+        public void BuildsTheBundledNodePath()
+        {
+            Assert.AreEqual(
+                Path.Combine("C:\\Agent Bridge", "bridge", "node.exe"),
+                TraySettings.BundledNodePath("C:\\Agent Bridge"));
         }
     }
 }

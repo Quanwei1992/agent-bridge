@@ -2,8 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using FormsTimer = System.Windows.Forms.Timer;
 
 namespace AgentBridgeTray
 {
@@ -28,22 +30,53 @@ namespace AgentBridgeTray
         private readonly ToolStripMenuItem _exitItem;
         private readonly BridgeSupervisor _supervisor = new BridgeSupervisor();
         private readonly ConcurrentQueue<Action> _pending = new ConcurrentQueue<Action>();
-        private readonly Timer _uiTimer;
+        private readonly FormsTimer _uiTimer;
         private readonly bool _silent;
+        private RegisteredWaitHandle? _openUiWait;
 
         private TraySettings _settings;
         private HealthMonitor? _health;
         private BridgeReadyInfo? _ready;
         private string? _lastError;
         private bool _startRequested = true;
+        private bool _openUiOnReady;
         private bool _trayDisposed;
         private bool _disposed;
         private bool _exiting;
 
-        public TrayApplicationContext(TraySettings settings, bool silent)
+        public TrayApplicationContext(
+            TraySettings settings,
+            bool silent,
+            bool openUiOnReady = false,
+            EventWaitHandle? openUiRequest = null)
         {
             _settings = settings;
             _silent = silent;
+            _openUiOnReady = openUiOnReady;
+
+            if (openUiRequest != null)
+            {
+                try
+                {
+                    _openUiWait = ThreadPool.RegisterWaitForSingleObject(
+                        openUiRequest,
+                        (_, timedOut) =>
+                        {
+                            if (!timedOut)
+                            {
+                                Post(RequestOpenUi);
+                            }
+                        },
+                        null,
+                        Timeout.Infinite,
+                        executeOnlyOnce: false);
+                }
+                catch
+                {
+                    // Repeat-launch UI opening is best effort; the tray still runs.
+                    _openUiWait = null;
+                }
+            }
 
             _openUi = new ToolStripMenuItem("Open UI", null, (_, _) => OpenUi());
             _openUi.Enabled = false;
@@ -103,7 +136,7 @@ namespace AgentBridgeTray
             // running. The timer also drains supervisor/health callbacks, so the
             // context does not depend on a synchronization context captured
             // before Application.Run.
-            _uiTimer = new Timer { Interval = 50 };
+            _uiTimer = new FormsTimer { Interval = 50 };
             _uiTimer.Tick += (_, _) => Pump();
             _uiTimer.Start();
         }
@@ -115,6 +148,7 @@ namespace AgentBridgeTray
                 _disposed = true;
                 _uiTimer.Stop();
                 _uiTimer.Dispose();
+                DisposeOpenUiWait();
                 DisposeHealth();
                 DisposeTray();
                 _supervisor.Dispose();
@@ -151,6 +185,9 @@ namespace AgentBridgeTray
                 return;
             }
 
+            // A user-initiated restart produces a new per-start UI token, so open
+            // the UI again once the new ready line arrives.
+            _openUiOnReady = true;
             _ = RestartBridgeAsync();
         }
 
@@ -267,6 +304,7 @@ namespace AgentBridgeTray
             DisposeHealth();
             _health = new HealthMonitor(info.HealthUrl, snapshot => Post(() => OnHealth(snapshot)));
             SetStatus("running" + TunnelSuffix(info.TunnelState));
+            TryOpenRequestedUi();
         }
 
         private void OnHealth(HealthSnapshot snapshot)
@@ -307,6 +345,35 @@ namespace AgentBridgeTray
             var label = "Status: " + status;
             _status.Text = label;
             _notifyIcon.Text = Truncate("Agent Bridge: " + status, 63);
+        }
+
+        private void RequestOpenUi()
+        {
+            if (_disposed || _exiting)
+            {
+                return;
+            }
+
+            _openUiOnReady = true;
+            TryOpenRequestedUi();
+        }
+
+        private void TryOpenRequestedUi()
+        {
+            if (!_openUiOnReady || _disposed || _exiting)
+            {
+                return;
+            }
+
+            var info = _ready;
+            if (info == null || info.UiUrl.Length == 0 || _supervisor.State != BridgeState.Running)
+            {
+                // Defer until the bridge reports a ready line with a UI URL.
+                return;
+            }
+
+            _openUiOnReady = false;
+            OpenUi();
         }
 
         private void OpenUi()
@@ -443,6 +510,23 @@ namespace AgentBridgeTray
                 DisposeTray();
                 ExitThread();
             });
+        }
+
+        private void DisposeOpenUiWait()
+        {
+            var wait = _openUiWait;
+            _openUiWait = null;
+            if (wait != null)
+            {
+                try
+                {
+                    wait.Unregister(null);
+                }
+                catch
+                {
+                    // The wait may already have completed during shutdown.
+                }
+            }
         }
 
         private void DisposeHealth()

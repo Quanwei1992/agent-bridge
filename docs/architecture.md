@@ -1,6 +1,6 @@
-# Architecture (v0.7.0)
+# Architecture (v0.8.0)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.7.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, a limited **local Web UI** slice, and an optional **Windows tray** companion). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
+This document describes the structures and decisions **implemented in Agent Bridge 0.8.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, a limited **local Web UI** slice, an optional **Windows tray** companion, and the **installer/Setup/live-reload** slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
 
 Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.4 does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked.
 
@@ -72,7 +72,7 @@ Goals:
 - Keep the core service headless; provide an optional Windows tray supervisor that uses a private stdio control channel and the existing local UI.
 - Preserve stateless MCP, loopback binding, Host/Origin/token protections, and testability.
 
-Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, a complete approval UI with attribution/signing, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox. The v0.7.0 local UI is a limited slice; the tray is a Windows-only optional companion without installer/signing/auto-update.
+Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, a complete approval UI with attribution/signing, automatic full Tunnel network recovery, TLS, multi-user isolation, and Agent OS sandbox. The v0.8.0 local UI is a limited slice that includes Setup plus workspace administration; the tray and installer are Windows-only and unsigned, with no code signing, auto-update, or Windows service.
 
 ## 2. Component Flow
 
@@ -99,11 +99,14 @@ CLI start
   │    ├─ DesktopHandoffService(<dataDir>/handoffs)   # only when Desktop enabled
   │    │    └─ OpenCodeServerClient → official Desktop service discovery
   │    ├─ WorkspaceStatusService(workspaceManager, taskManager)
-  │    ├─ WorkspaceAdminService(dataDir, workspaceManager, taskManager, sessionService)
+  │    ├─ ConfigStore(<dataDir>/config.json)          # shared read/write queue
+  │    ├─ WorkspaceAdminService(configStore, workspaceManager, taskManager, sessionService)
+  │    ├─ SetupAdminService(configStore, taskManager) # Tunnel/Agent/Desktop/Workspace setup
   │    ├─ ContextService(workspaceManager, fileService, gitService, security, metadata)
-  │    └─ HealthService(config)
+  │    └─ HealthService(config, tunnelStatus)
   │
-  └─ startBridgeServer({ config, services })
+  ├─ TunnelManager(config.tunnel) → TunnelSupervisor
+  └─ startBridgeServer({ config, services, createServices })
        ├─ UI enabled (default): assertUiAssets(dist/web), create a per-start UI token
        ├─ changeSetService.recoverPendingChangesets()
        │    └─ scan <dataDir>/changesets; roll back/clean only validated transactions
@@ -113,16 +116,23 @@ CLI start
        │    └─ scan <dataDir>/sessions; reconcile current task; no auto resume
        ├─ desktopHandoffService.initialize()
        │    └─ probe the running Desktop service; no auto open/execute
-       ├─ createBridgeMcpHandler(services)
+       ├─ createBridgeMcpHandler(currentServices)
        ├─ node:http server (loopback)
        ├─ /mcp → new McpServer per request (27/33/39 tools)
        ├─ /ui/* → static Vite build (Host/Origin checked)
-       └─ /api/rpc → token + JSON body → in-process services
+       ├─ /api/rpc → token + JSON body → current in-process services
+       └─ reload(config) → build/initialize new services, swap handler, shut down old tasks
 ```
 
 Startup recovery failures are logged by category and do not prevent the HTTP server from starting. Task recovery runs before session reconciliation so a session can observe the recovered `interrupted` status.
 
 The UI token is generated after service construction and before recovery/listen; the URL is constructed once the port is known. The token is only returned in the `RunningBridgeServer` handle and printed by `start`. It is never written to the logger.
+
+### 2.1.1 Live Setup Reload
+
+`setup.apply` writes the v6 config through `ConfigStore`, then calls the runtime's apply hook. The runtime builds a fresh `BridgeServices` graph from the new config, initializes its stores, atomically swaps `currentServices`/`currentMcpHandler`, and shuts down the old `TaskManager`. The HTTP listener and UI token are unchanged. Applying is rejected with `BRIDGE_BUSY` while any task is queued/running. ChangeSet journal recovery is intentionally not repeated on reload because the process did not crash; a new task manager/session store/desktop service is initialized. Server host/port, security, approvals, and logging remain startup-only.
+
+`TunnelManager` is separate from the service graph: it stops and starts `tunnel-client` when the tunnel config changes and records failures without taking down the local MCP/UI server.
 
 ### 2.2 Tool Invocation
 

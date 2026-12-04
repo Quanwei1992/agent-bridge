@@ -10,11 +10,12 @@
     <AssemblyName>AgentBridgeTray</AssemblyName>
     <RootNamespace>AgentBridgeTray</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <Platforms>AnyCPU</Platforms>
     <Prefer32Bit>false</Prefer32Bit>
-    <Version>0.7.0</Version>
-    <FileVersion>0.7.0.0</FileVersion>
-    <AssemblyVersion>0.7.0.0</AssemblyVersion>
+    <Version>0.8.0</Version>
+    <FileVersion>0.8.0.0</FileVersion>
+    <AssemblyVersion>0.8.0.0</AssemblyVersion>
     <Product>Agent Bridge</Product>
     <Company>Agent Bridge contributors</Company>
     <Description>Optional Windows tray supervisor for Agent Bridge.</Description>

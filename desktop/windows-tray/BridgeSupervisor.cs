@@ -70,7 +70,8 @@ namespace AgentBridgeTray
     }
 
     /// <summary>
-    /// Owns the `agent-bridge start --ui --control-stdio` child process.
+    /// Owns the `agent-bridge start --ui --control-stdio
+    /// --keep-running-on-tunnel-failure` child process.
     /// </summary>
     public sealed class BridgeSupervisor : IDisposable
     {
@@ -660,7 +661,8 @@ namespace AgentBridgeTray
             var startInfo = new ProcessStartInfo
             {
                 FileName = options.NodePath,
-                Arguments = QuoteArgument(options.BridgeEntry) + " start --ui --control-stdio",
+                Arguments = QuoteArgument(options.BridgeEntry)
+                    + " start --ui --control-stdio --keep-running-on-tunnel-failure",
                 WorkingDirectory = packageRoot ?? entryDirectory ?? Environment.CurrentDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = true,

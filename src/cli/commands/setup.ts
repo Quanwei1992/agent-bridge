@@ -3,8 +3,10 @@ import { Command } from "commander";
 import { configPath, loadConfigFile, saveConfig } from "../../config/index.js";
 import { type BridgeConfig, createInitialConfig, parseConfig } from "../../config/schema.js";
 import { detectDesktopCommand } from "../../desktop/launcher.js";
+import { probeCommand } from "../../services/process/probe.js";
 import { BridgeError, ConfigError } from "../../shared/errors.js";
 import { installTunnel } from "../../tunnel/install.js";
+import { resolveTunnelCommand } from "../../tunnel/resolve.js";
 import { findOpenCodeCli } from "../detect-tools.js";
 import { parseWorkspacePreset, type WorkspacePreset } from "../presets.js";
 import { askSecret, Prompter } from "../prompt.js";
@@ -188,6 +190,18 @@ function validateBuildMode(mode: "plan" | "build", options: SetupCliOptions): vo
 
 export type TunnelInstaller = typeof installTunnel;
 
+async function ensureTunnelCommand(
+  existing: string,
+  install: TunnelInstaller,
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  const location = resolveTunnelCommand(existing, { env });
+  if (location.source === "path") return (await install({ env })).path;
+  const probe = await probeCommand(location.path, ["--version"], { timeoutMs: 2_000 });
+  if (probe.available) return existing;
+  return (await install({ env })).path;
+}
+
 export async function runSetup(
   options: SetupCliOptions = {},
   env: NodeJS.ProcessEnv = process.env,
@@ -220,7 +234,9 @@ export async function runSetup(
       validateBuildMode(effectiveMode, options);
     }
 
-    const tunnelCommand = wantsTunnel ? (await install({ env })).path : existing.tunnel.command;
+    const tunnelCommand = wantsTunnel
+      ? await ensureTunnelCommand(existing.tunnel.command, install, env)
+      : existing.tunnel.command;
     const agentCommand =
       options.agentCommand ?? findOpenCodeCli({ env }) ?? existing.agents.opencode.command;
     const desktopDetection = detectDesktopCommand({
@@ -315,7 +331,7 @@ export async function runSetup(
         runtimeKey = options.runtimeKey;
       }
 
-      tunnelCommand = (await install({ env })).path;
+      tunnelCommand = await ensureTunnelCommand(tunnelCommand, install, env);
       proxy = options.proxy ?? (await prompter.ask("Proxy (optional)", proxy || undefined));
     }
 

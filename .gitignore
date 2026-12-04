@@ -11,6 +11,9 @@ desktop/windows-tray/**/bin/
 desktop/windows-tray/**/obj/
 desktop/windows-tray/**/TestResults/
 
+# Installer staging and generated setups
+build/installer/
+
 # Logs and local runtime files
 *.log
 .env

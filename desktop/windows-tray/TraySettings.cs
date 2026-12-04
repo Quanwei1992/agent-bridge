@@ -146,12 +146,41 @@ namespace AgentBridgeTray
             }
         }
 
+        /// <summary>
+        /// Location of the Node.js runtime shipped next to the tray executable by
+        /// the installer. System-wide Node installations are considered only
+        /// after this path.
+        /// </summary>
+        public static string BundledNodePath(string baseDirectory)
+        {
+            if (baseDirectory == null)
+            {
+                throw new ArgumentNullException(nameof(baseDirectory));
+            }
+
+            return Path.Combine(baseDirectory, "bridge", "node.exe");
+        }
+
         public static string? FindNodePath()
+        {
+            return FindNodePath(null);
+        }
+
+        public static string? FindNodePath(string? baseDirectory)
         {
             var environment = Environment.GetEnvironmentVariable("NODE_EXE");
             if (IsNodeExecutable(environment))
             {
                 return environment;
+            }
+
+            var root = string.IsNullOrWhiteSpace(baseDirectory)
+                ? AppDomain.CurrentDomain.BaseDirectory
+                : baseDirectory!;
+            var bundled = BundledNodePath(root);
+            if (IsNodeExecutable(bundled))
+            {
+                return bundled;
             }
 
             var candidates = new List<string>();

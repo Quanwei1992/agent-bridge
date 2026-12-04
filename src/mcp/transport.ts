@@ -8,8 +8,9 @@ import {
 } from "@modelcontextprotocol/node";
 import { resolveConfigHome, type ServiceUrls, serviceUrls } from "../config/index.js";
 import type { BridgeConfig } from "../config/schema.js";
-import { errorKind, errorMessage } from "../shared/errors.js";
+import { BridgeError, errorKind, errorMessage } from "../shared/errors.js";
 import { createLogger, type Logger } from "../shared/logger.js";
+import { ACTIVE_TASK_STATUSES } from "../tasks/store-types.js";
 import {
   assertUiAssets,
   createUiToken,
@@ -49,6 +50,11 @@ export interface StartBridgeServerOptions {
    */
   readonly services?: BridgeServices;
   /**
+   * Factory used by `reload()` to build a fresh service graph for a new
+   * config. Required for live setup/config apply.
+   */
+  readonly createServices?: (config: BridgeConfig) => BridgeServices;
+  /**
    * Local Web UI. `agent-bridge start` enables it by default (`--no-ui` turns
    * it off); tests may pass a temporary asset directory.
    */
@@ -81,6 +87,8 @@ export interface RunningBridgeServer {
   readonly uiUrl?: string;
   /** Test/diagnostic handle for the per-start token. Never log this value. */
   readonly uiToken?: string;
+  /** Rebuilds the service graph in place; keeps the listener and UI token. */
+  reload(config: BridgeConfig): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -199,7 +207,7 @@ export async function startBridgeServer(
   const { config } = options;
   const env = options.env ?? process.env;
   const logger = options.logger ?? createLogger({ level: config.logging.level });
-  const services =
+  let currentServices =
     options.services === undefined
       ? createServices(config, logger, env, options.dataDir)
       : { ...options.services, logger: options.services.logger ?? logger };
@@ -213,33 +221,42 @@ export async function startBridgeServer(
         })()
       : undefined;
 
-  try {
-    const recovery = await services.changeSetService.recoverPendingChangesets();
-    if (recovery.failed.length > 0) {
-      logger.warn("change-set recovery reported failures", {
-        failed: recovery.failed.length,
-      });
+  const initializeServices = async (
+    services: BridgeServices,
+    recoverChangesets: boolean,
+  ): Promise<void> => {
+    if (recoverChangesets) {
+      try {
+        const recovery = await services.changeSetService.recoverPendingChangesets();
+        if (recovery.failed.length > 0) {
+          logger.warn("change-set recovery reported failures", {
+            failed: recovery.failed.length,
+          });
+        }
+      } catch (error) {
+        logger.warn("change-set recovery failed", { error: errorKind(error) });
+      }
     }
-  } catch (error) {
-    logger.warn("change-set recovery failed", { error: errorKind(error) });
-  }
 
-  try {
-    await services.taskManager.initialize();
-    await services.sessionService?.initialize();
-  } catch (error) {
-    logger.warn("task/session recovery failed", { error: errorKind(error) });
-  }
+    try {
+      await services.taskManager.initialize();
+      await services.sessionService?.initialize();
+    } catch (error) {
+      logger.warn("task/session recovery failed", { error: errorKind(error) });
+    }
 
-  try {
-    await services.desktopHandoffService?.initialize();
-  } catch (error) {
-    logger.warn("desktop handoff initialization failed", { error: errorKind(error) });
-  }
+    try {
+      await services.desktopHandoffService?.initialize();
+    } catch (error) {
+      logger.warn("desktop handoff initialization failed", { error: errorKind(error) });
+    }
+  };
 
-  const mcpHandler = createBridgeMcpHandler(services);
+  await initializeServices(currentServices, true);
+
   const maxRequestBodyBytes = Math.max(MIN_REQUEST_BODY_BYTES, config.security.maxFileBytes * 2);
-  const nodeHandler: NodeMcpRequestHandler = toNodeHandler(mcpHandler, {
+  let currentMcpHandler = createBridgeMcpHandler(currentServices);
+  let nodeHandler: NodeMcpRequestHandler = toNodeHandler(currentMcpHandler, {
     maxRequestBodySize: maxRequestBodyBytes,
     onerror: (error) => logger.warn("MCP adapter error", { error: errorKind(error) }),
   });
@@ -315,7 +332,7 @@ export async function startBridgeServer(
       if (!validateHost(req, res)) return;
       if (!validateOrigin(req, res)) return;
       await handleUiRequest(req, res, path, {
-        services,
+        services: currentServices,
         token: ui.token,
         assetDir: ui.assetDir,
         logger,
@@ -339,7 +356,7 @@ export async function startBridgeServer(
       return;
     }
 
-    sendJson(res, 200, services.health.snapshot());
+    sendJson(res, 200, currentServices.health.snapshot());
   }
 
   try {
@@ -358,14 +375,14 @@ export async function startBridgeServer(
       server.listen(config.server.port, unbracketHost(config.server.host));
     });
   } catch (error) {
-    await mcpHandler.close().catch(() => undefined);
+    await currentMcpHandler.close().catch(() => undefined);
     throw error;
   }
 
   const address = server.address();
   if (address === null || typeof address === "string") {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    await mcpHandler.close().catch(() => undefined);
+    await currentMcpHandler.close().catch(() => undefined);
     throw new Error("Server did not expose a TCP address.");
   }
 
@@ -386,18 +403,91 @@ export async function startBridgeServer(
   });
 
   let closing: Promise<void> | undefined;
+  let reloading: Promise<void> = Promise.resolve();
+  const reload = (nextConfig: BridgeConfig): Promise<void> => {
+    const operation = reloading.then(async () => {
+      if (options.createServices === undefined) {
+        throw new BridgeError("Live configuration reload is unavailable.", {
+          code: "CONFIG_APPLY_UNAVAILABLE",
+        });
+      }
+      if (closing !== undefined) {
+        throw new BridgeError("The bridge is shutting down.", { code: "AGENT_SHUTDOWN" });
+      }
+
+      const oldServices = currentServices;
+      const active = oldServices.taskManager
+        .list()
+        .some((task) => (ACTIVE_TASK_STATUSES as readonly string[]).includes(task.status));
+      if (active) {
+        throw new BridgeError(
+          "Configuration cannot be applied while a task is queued or running.",
+          { code: "BRIDGE_BUSY" },
+        );
+      }
+
+      const nextServices = options.createServices(nextConfig);
+      await initializeServices(nextServices, false);
+
+      const activeAfterInit = oldServices.taskManager
+        .list()
+        .some((task) => (ACTIVE_TASK_STATUSES as readonly string[]).includes(task.status));
+      if (activeAfterInit) {
+        throw new BridgeError(
+          "Configuration cannot be applied while a task is queued or running.",
+          { code: "BRIDGE_BUSY" },
+        );
+      }
+
+      const oldHandler = currentMcpHandler;
+      currentServices = nextServices;
+      currentMcpHandler = createBridgeMcpHandler(nextServices);
+      nodeHandler = toNodeHandler(currentMcpHandler, {
+        maxRequestBodySize: maxRequestBodyBytes,
+        onerror: (error) => logger.warn("MCP adapter error", { error: errorKind(error) }),
+      });
+
+      try {
+        await oldServices.taskManager.shutdown();
+      } catch (error) {
+        logger.warn("old task manager shutdown failed", { error: errorMessage(error) });
+      }
+
+      // Let in-flight requests finish on the old handler before closing it.
+      const closeTimer = setTimeout(() => {
+        void oldHandler.close().catch((error: unknown) => {
+          logger.debug("old MCP handler close failed", { error: errorMessage(error) });
+        });
+      }, 30_000);
+      closeTimer.unref();
+
+      logger.info("services reloaded", {
+        workspaces: nextConfig.workspaces.length,
+        agent: nextConfig.agents.opencode.enabled,
+        desktop: nextConfig.agents.opencode.desktop.enabled,
+        tunnel: nextConfig.tunnel.enabled,
+      });
+    });
+
+    reloading = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  };
+
   const close = (): Promise<void> => {
     if (closing !== undefined) return closing;
 
     closing = (async () => {
       try {
-        await services.taskManager.shutdown();
+        await currentServices.taskManager.shutdown();
       } catch (error) {
         logger.warn("agent task shutdown failed", { error: errorMessage(error) });
       }
 
       try {
-        await mcpHandler.close();
+        await currentMcpHandler.close();
       } catch (error) {
         logger.warn("MCP handler close failed", { error: errorMessage(error) });
       }
@@ -435,6 +525,7 @@ export async function startBridgeServer(
           uiUrl: `${urls.base}${UI_BASE_PATH}/#token=${encodeURIComponent(ui.token)}`,
           uiToken: ui.token,
         }),
+    reload,
     close,
   };
 }

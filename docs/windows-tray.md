@@ -1,6 +1,6 @@
-# Windows Tray (v0.7.0)
+# Windows Tray (v0.8.0)
 
-**Status: ✅ Implemented and locally verified for the Windows control channel and process supervisor; ⚠️ the WinForms menu itself was not clicked through in the automated verification.** The tray is an optional, Windows-only companion. It does not add MCP tools or configuration fields, and it keeps Agent Bridge **v0.7.0**, configuration **v6**, and the **27/33/39** tool counts unchanged.
+**Status: ✅ Implemented and locally verified for the Windows control channel and process supervisor; ⚠️ the WinForms menu itself was not clicked through in the automated verification; the v0.8.0 installer path is scripted but its clean-VM install is not yet verified.** The tray is an optional, Windows-only companion. It does not add MCP tools or configuration fields, and it keeps Agent Bridge **v0.8.0**, configuration **v6**, and the **27/33/39** tool counts unchanged.
 
 ## 1. Purpose and Scope
 
@@ -19,16 +19,17 @@ Implemented in this slice:
 | --- | --- |
 | Core control channel | `--control-stdio`, one tab-separated ready line, `shutdown` command, stdin EOF shutdown |
 | Tray shell | C# WinForms `NotifyIcon` + `ContextMenuStrip`, no main window |
-| Process lifecycle | Hidden `node.exe dist/index.js start --ui --control-stdio`; Windows Job Object with `KILL_ON_JOB_CLOSE` |
-| UI access | Default browser opens the loopback UI URL; URL/token validated before opening |
+| Process lifecycle | Hidden `node.exe dist/index.js start --ui --control-stdio --keep-running-on-tunnel-failure`; Windows Job Object with `KILL_ON_JOB_CLOSE` |
+| UI access | Default browser opens the loopback UI URL; URL/token validated before opening; `--open-ui` can reopen the existing tray from a shortcut |
 | Status | `/health` polling every 5 seconds; tunnel state in the tray tooltip/menu |
 | Settings | Tray-only `settings.ini` for `node.exe`, `dist/index.js`, optional data home; never stores the UI token |
 | Login startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, opt-in, no administrator rights |
+| Installer | v0.8.0 per-user Inno Setup package with bundled Node/tunnel-client, desktop shortcut and data-preserving uninstall |
 
-Explicit non-goals in v0.7.0:
+Explicit non-goals in v0.8.0:
 
 - No embedded WebView2/browser window; the UI opens in the default browser.
-- No installer, code signing, auto-update, or Windows service.
+- No code signing, auto-update, Windows service, or embedded browser (the v0.8.0 installer is unsigned and data-preserving).
 - No approval badge, task/session management, or approval actions in the tray.
 - No attach/control of a manually started `agb start` instance.
 - No macOS/Linux tray; the tray is Windows-only.
@@ -76,7 +77,7 @@ The protocol is deliberately small and versioned; it is not an MCP tool and is n
 Prerequisites:
 
 - Windows 10/11 x64;
-- Node.js >= 22.12 on PATH (or configured in tray Settings);
+- Node.js >= 22.12 on PATH, or the bundled `<install>\bridge\node.exe` (the installer provides it);
 - .NET Framework 4.8 (included with Windows 10 1903+ and Windows 11);
 - .NET SDK to build the tray (the end user does not need the SDK);
 - `bun run build` so `dist/index.js` and `dist/web` exist.
@@ -93,10 +94,11 @@ desktop\windows-tray\bin\Release\net48\AgentBridgeTray.exe
 The tray auto-detects Node and the bridge entry in common locations:
 
 1. `NODE_EXE` / `AGENT_BRIDGE_ENTRY` environment overrides;
-2. `%ProgramFiles%\nodejs\node.exe` and the Node.js PATH entries;
-3. `%APPDATA%\npm\node_modules\agent-bridge\dist\index.js` for a global/linked install;
-4. a repository checkout discovered by walking up from the tray executable and checking `package.json` plus `dist\index.js`;
-5. the tray Settings dialog.
+2. the bundled `<tray directory>\bridge\node.exe` and `<tray directory>\bridge\dist\index.js` (installer layout);
+3. `%ProgramFiles%\nodejs\node.exe` and the Node.js PATH entries;
+4. `%APPDATA%\npm\node_modules\agent-bridge\dist\index.js` for a global/linked install;
+5. a repository checkout discovered by walking up from the tray executable and checking `package.json` plus `dist\index.js`;
+6. the tray Settings dialog.
 
 A tray-local settings file is written only when the user confirms Settings or the first-run dialog:
 
@@ -153,21 +155,21 @@ Environment: Windows 10.0.26100, Node.js 22.19.0, Bun 1.3.10, .NET SDK 10.0.302,
 | Item | Result | Evidence |
 | --- | --- | --- |
 | Control channel serialization/commands | ✅ | `tests/unit/control-stdio.test.ts`: 7 tests (ready line, empty UI, invalid fields, once-only ready, shutdown, EOF, dispose) |
-| Real CLI control channel | ✅ | `tests/integration/control-stdio-cli.test.ts`: launches `bun src/index.ts start --local --no-ui --control-stdio`, receives the ready line, sends `shutdown`, exits 0 |
-| Tray build | ✅ | `bun run tray:build` / `dotnet build ... -c Release`: 0 warnings, 0 errors |
-| Tray unit tests | ✅ | `dotnet test ...`: 18 passed (protocol validation, settings, autostart command, supervisor start/stop, malformed ready, startup timeout, early exit, missing Node) |
-| Process-level tray smoke | ✅ | Started `AgentBridgeTray.exe` with a temporary data home and port; `/health` returned `agent-bridge 0.7.0`; force-killing the tray made the Job Object remove the child and the health endpoint disappear |
+| Real CLI control channel | ✅ | `tests/integration/control-stdio-cli.test.ts`: launches the CLI, receives the ready line, sends `shutdown`, exits 0; also verifies tolerant tunnel failure keeps `/health` up |
+| Tray build | ✅ | `dotnet build ... -c Release` with an alternate output path: 0 warnings/0 errors; default `bin\Release\net48` was locked by a pre-existing tray process during this run |
+| Tray unit tests | ✅ | `dotnet vstest` on the alternate build: 24/24 passed (protocol, settings, autostart, supervisor start/stop, malformed ready, timeout, early exit, missing Node, command-line/bundled Node, argument check) |
+| Process-level tray smoke | ✅ | v0.7.0 evidence: started `AgentBridgeTray.exe` with a temporary data home and port; `/health` returned `agent-bridge 0.7.0`; force-killing the tray removed the child |
 | Tray menu interaction | ⚠️ | The menu items were built but not clicked through in automated verification; perform a manual Open UI/Stop/Restart/Start at login smoke on Windows |
 | macOS/Linux tray | ❌ Not applicable | Windows-only .NET Framework/WinForms |
-| Installer/signing/auto-update | ❌ Not implemented | v0.7.0 is a source-built optional companion |
+| Installer build/signing/auto-update | ⚠️/❌ | v0.8.0 adds an unsigned per-user Inno Setup package; build and clean-VM install not yet executed here. No signing/auto-update. |
 
 ## 8. Known Limitations
 
 - .NET Framework 4.8 is the target; this is a Windows component, not a cross-platform runtime.
-- The tray is unsigned; SmartScreen may warn on first launch. There is no installer or auto-update.
+- The tray and installer are unsigned; SmartScreen may warn on first launch. The installer is per-user and does not auto-update.
 - The tray owns its Bridge instance. It cannot recover the UI token from a manually started Bridge; stop the terminal instance first.
-- Settings changes require a restart; there is no live config watching.
+- Settings changes require a restart; there is no live config watching. The local Setup UI applies Tunnel/Workspace/Agent/Desktop changes in-process, but server/security/approvals/logging changes still require a restart.
 - The tray does not show approval counts or allow approve/deny; use the local Web UI for that.
-- The tray icon is drawn at runtime and may be scaled by Windows at high DPI.
+- The tray icon is drawn at runtime and may be scaled by Windows at high DPI; the executable/shortcut use `app.ico`.
 - A forced stop (10-second timeout) is a crash-style stop; startup recovery applies.
 - A same-user process can still read the pipe/memory/browser history; the tray does not create a new isolation boundary.

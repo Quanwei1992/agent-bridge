@@ -1078,3 +1078,8 @@ select {
     width: 100%;
   }
 }
+
+.banner-ok {
+  border-color: rgba(46, 160, 67, 0.45);
+  background: rgba(46, 160, 67, 0.08);
+}

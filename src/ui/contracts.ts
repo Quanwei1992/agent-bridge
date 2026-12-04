@@ -106,6 +106,70 @@ export interface UiWorkspaceMutation {
   readonly removed?: boolean;
 }
 
+export type UiSetupTunnelClientSource = "configured" | "bundled" | "installed" | "path" | "missing";
+
+export interface UiSetupTunnelClientStatus {
+  readonly available: boolean;
+  readonly version?: string;
+  readonly source: UiSetupTunnelClientSource;
+  readonly path?: string;
+}
+
+export interface UiSetupStatus {
+  readonly configured: boolean;
+  readonly configVersion: number;
+  readonly workspaceCount: number;
+  readonly tunnel: {
+    readonly enabled: boolean;
+    readonly tunnelId: string;
+    readonly runtimeKeyConfigured: boolean;
+    readonly proxy: string;
+    readonly client: UiSetupTunnelClientStatus;
+  };
+  readonly agent: {
+    readonly enabled: boolean;
+    readonly available: boolean;
+    readonly command?: string;
+    readonly mode: UiAgentMode;
+    readonly model: string;
+  };
+  readonly desktop: {
+    readonly enabled: boolean;
+    readonly available: boolean;
+    readonly command?: string;
+    readonly allowComposerDraftLink: boolean;
+  };
+}
+
+export interface UiSetupApplyParams {
+  readonly tunnel?: {
+    readonly enabled: boolean;
+    readonly tunnelId?: string;
+    readonly runtimeKey?: string;
+    readonly proxy?: string;
+  };
+  readonly workspace?: {
+    readonly path: string;
+    readonly name?: string;
+    readonly preset?: UiWorkspacePreset;
+  };
+  readonly agent?: {
+    readonly enabled: boolean;
+    readonly mode?: UiAgentMode;
+    readonly model?: string;
+    readonly acknowledgeBuildMode?: boolean;
+  };
+  readonly desktop?: {
+    readonly enabled: boolean;
+    readonly allowComposerDraftLink?: boolean;
+    readonly acknowledgeComposerDraftLink?: boolean;
+  };
+}
+
+export interface UiSetupApplyResult {
+  readonly applied: true;
+}
+
 export interface UiAgent {
   readonly id: string;
   readonly name: string;
@@ -341,6 +405,8 @@ export interface UiRpcMap {
   };
   "workspaces.delete": { params: { workspaceId: string }; result: UiWorkspaceMutation };
   "workspaces.reload": { params: undefined; result: UiWorkspaceAdminPage };
+  "setup.status": { params: undefined; result: UiSetupStatus };
+  "setup.apply": { params: UiSetupApplyParams; result: UiSetupApplyResult };
   "agents.list": { params: undefined; result: { agents: UiAgent[] } };
   "approvals.list": {
     params: { status?: UiApprovalStatus; limit?: number };
@@ -385,6 +451,8 @@ export const UI_RPC_OPS = [
   "workspaces.update",
   "workspaces.delete",
   "workspaces.reload",
+  "setup.status",
+  "setup.apply",
   "agents.list",
   "approvals.list",
   "approvals.get",

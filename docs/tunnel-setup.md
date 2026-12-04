@@ -2,11 +2,17 @@
 
 This document explains how to connect Agent Bridge to ChatGPT using OpenAI Secure MCP Tunnel. The current implementation has **`agent-bridge start` supervise `tunnel-client`**: you only enter the tunnel details on first run, and afterwards a single command starts everything.
 
-Verification status: local `tunnel-client v0.0.21` has been detected; auto-install has been verified against the official `v0.0.22`; online Tunnel/ChatGPT remains unverified, and the current environment has no real tunnel ID, runtime key, or account permissions. Do not claim that it is "connected".
+Verification status: local `tunnel-client v0.0.21` has been detected; auto-install has been verified against the official `v0.0.22` release; the v0.8.0 installer build is scripted to bundle the pinned release but clean-VM install is not yet verified. Online Tunnel/ChatGPT remains unverified, and the current environment has no real tunnel ID, runtime key, or account permissions. Do not claim that it is "connected".
 
 ## 1. The Simplest Flow
 
-### 1.1 Preparation
+### 1.0 Installer / Setup UI (v0.8.0)
+
+The Windows installer bundles the official `tunnel-client` executable. After install, the tray opens the local UI; the **Setup** page can set Tunnel ID, runtime key, proxy, and workspace without a terminal. Saving applies the tunnel config through an in-process reload: the local HTTP server and UI token stay the same, and a bad key leaves the UI available for correction.
+
+The runtime key is write-only in the UI and is stored in the plaintext local `config.json`; it is not returned by `setup.status`, `/health`, logs, or MCP responses.
+
+### 1.1 CLI Preparation
 
 - Create a tunnel in the OpenAI Platform and obtain the tunnel ID.
 - Create a Restricted API key with **Tunnels Read + Use** permission (the runtime key).
@@ -34,7 +40,7 @@ agb tunnel install --force
 
 If a matching version already exists, it is used directly by default; `--force` downloads and verifies it again.
 
-`agb setup` always uses/downloads the official `tunnel-client` and does not probe existing paths such as `D:\Tools`. If a matching version already exists, `agb tunnel install` reuses it; `--force` forces an update.
+`agb setup` first looks for a bundled `<install>\bridge\tunnel-client.exe` or a previously installed `%APPDATA%\agent-bridge\bin\tunnel-client.exe`; it downloads the official release only when no usable local copy exists. An explicitly configured `tunnel.command` is always kept.
 
 > Auto-install verifies `SHA256SUMS.txt`, not Sigstore or code signing. If you need stronger assurance, verify the release provenance and hashes yourself.
 
@@ -111,7 +117,7 @@ Notes:
 
 - When `tunnel.enabled=true`, `start` launches `tunnel-client`; `--local` still starts only Bridge.
 - `tunnel.runtimeKey` is a plaintext local secret. It is only suitable for single-user local use; do not commit or share `config.json`.
-- `tunnel.command` must be an executable file, not an npm-generated `.cmd` shim; do not add `run` yourself, because Bridge executes `tunnel-client run --health.listen-addr 127.0.0.1:0`.
+- `tunnel.command` must be an executable file, not an npm-generated `.cmd` shim; do not add `run` yourself, because Bridge executes `tunnel-client run --health.listen-addr 127.0.0.1:0`. The default `"tunnel-client"` is resolved to the bundled install first, then `%APPDATA%\agent-bridge\bin`, then PATH; an explicit path is used as-is.
 - When `tunnel.proxy` is non-empty, `start` sets `CONTROL_PLANE_HTTP_PROXY` only. The local MCP channel (`127.0.0.1`) stays direct; sending it through a global `TUNNEL_CLIENT_HTTP_PROXY` would block the startup probe.
 - You do not need to set variables such as `CONTROL_PLANE_API_KEY`, `CONTROL_PLANE_TUNNEL_ID`, or `MCP_SERVER_URL` manually; Bridge sets them internally when launching the child process.
 
@@ -120,7 +126,7 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.7.0
+Agent Bridge 0.8.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   UI:     http://127.0.0.1:8765/ui/#token=...   # served by default; --no-ui disables

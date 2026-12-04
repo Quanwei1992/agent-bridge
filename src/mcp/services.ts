@@ -9,11 +9,13 @@ import { OpenCodeServerClient } from "../desktop/client.js";
 import { discoverOpenCodeService } from "../desktop/discovery.js";
 import { DesktopHandoffService } from "../desktop/handoff-service.js";
 import { FileHandoffStore } from "../desktop/handoff-store.js";
+import { ConfigStore } from "../services/config/config-store.js";
 import { ContextService } from "../services/context/index.js";
 import { ChangeSetService } from "../services/filesystem/change-set.js";
 import { FileChangeSetPolicy } from "../services/filesystem/change-set-policy.js";
 import { FileService } from "../services/filesystem/file-service.js";
 import { GitService } from "../services/git/git-service.js";
+import { SetupAdminService } from "../services/setup/setup-admin.js";
 import { WorkspaceAdminService } from "../services/workspace/workspace-admin.js";
 import { WorkspaceStatusService } from "../services/workspace/workspace-status.js";
 import { SessionService } from "../sessions/service.js";
@@ -37,6 +39,7 @@ export interface BridgeServices {
   readonly changeSetService: ChangeSetService;
   readonly workspaceStatusService: WorkspaceStatusService;
   readonly workspaceAdminService: WorkspaceAdminService;
+  readonly setupAdminService: SetupAdminService;
   readonly contextService: ContextService;
   readonly health: HealthService;
   readonly logger?: Logger;
@@ -47,6 +50,12 @@ export interface BridgeServicesOptions {
   readonly dataDir?: string;
   /** Environment used for Desktop discovery and the launcher. */
   readonly env?: NodeJS.ProcessEnv;
+  /** Shared config store, so reloads use one write queue. */
+  readonly configStore?: ConfigStore;
+  /** Process start time preserved across in-process reloads. */
+  readonly startedAt?: number;
+  /** Runtime hook used by the local UI setup page to reload services. */
+  readonly applyConfig?: (next: BridgeConfig) => Promise<void>;
 }
 
 export function createBridgeServices(
@@ -141,12 +150,23 @@ export function createBridgeServices(
     workspaceManager,
     taskManager,
   });
+  const configStore =
+    options.configStore ??
+    new ConfigStore({ dataDir, ...(logger === undefined ? {} : { logger }) });
   const workspaceAdminService = new WorkspaceAdminService({
     dataDir,
     workspaceManager,
     taskManager,
     ...(sessionService === undefined ? {} : { sessionService }),
     logger,
+    configStore,
+  });
+  const setupAdminService = new SetupAdminService({
+    configStore,
+    taskManager,
+    env,
+    ...(logger === undefined ? {} : { logger }),
+    ...(options.applyConfig === undefined ? {} : { applyConfig: options.applyConfig }),
   });
   const contextService = new ContextService({
     workspaceManager,
@@ -166,6 +186,7 @@ export function createBridgeServices(
   });
   const health = new HealthService({
     config,
+    ...(options.startedAt === undefined ? {} : { startedAt: options.startedAt }),
     ...(tunnelStatus === undefined ? {} : { tunnelStatus }),
     ...(desktopHandoffService === undefined
       ? {}
@@ -185,6 +206,7 @@ export function createBridgeServices(
     changeSetService,
     workspaceStatusService,
     workspaceAdminService,
+    setupAdminService,
     contextService,
     health,
     logger,

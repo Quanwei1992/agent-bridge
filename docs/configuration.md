@@ -1,4 +1,4 @@
-# Configuration (v0.7.0 / v6)
+# Configuration (v0.8.0 / v6)
 
 The current configuration is a strictly validated JSON file with `version: 6`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. v6 adds `agents.opencode.desktop` and a workspace `desktop` permission group. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
@@ -655,7 +655,7 @@ bun src/index.ts init --force  # Overwrite an existing configuration
 
 ## 9. Version and Current Limitations
 
-- Configuration version is `6`; `1` / `2` / `3` / `4` / `5` are only used for in-memory migration. v0.5.0 added `agents.opencode.desktop` and the workspace `desktop` permission group; v0.6.0 and v0.7.0 add **no configuration fields**. The optional Windows tray has its own `%APPDATA%\AgentBridgeTray\settings.ini` and does not edit `config.json`.
+- Configuration version is `6`; `1` / `2` / `3` / `4` / `5` are only used for in-memory migration. v0.5.0 added `agents.opencode.desktop` and the workspace `desktop` permission group; v0.6.0, v0.7.0, and v0.8.0 add **no configuration fields**. The optional Windows tray has its own `%APPDATA%\AgentBridgeTray\settings.ini` and does not edit `config.json`.
 - The local Web UI is served by `agent-bridge start` by default; `--no-ui` disables it. It is not a configuration section and cannot be enabled/disabled persistently through `config.json`. See [`web-ui.md`](web-ui.md).
 - `agents.opencode`, local `approvals`, ChangeSet limits, workspace status/context, task persistence, and Bridge sessions are implemented.
 - `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, audit, or event tool exists.**

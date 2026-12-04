@@ -1,6 +1,6 @@
-# Local Web UI (v0.7.0)
+# Local Web UI (v0.8.0)
 
-**Status: ✅ Implemented and locally verified** (v0.6.0 UI, carried into v0.7.0; 2026-12-04, Windows, Bun 1.3.10 reporting Node 24.3.0). The UI is a **limited Phase 4 early slice**: local approvals, read-only monitoring, and workspace registration/permission administration. It is **not** an audit system, a multi-user console, or a complete Phase 4 approval UI. The optional Windows tray in v0.7.0 opens this UI in the default browser; the UI itself is unchanged.
+**Status: ✅ Implemented and locally verified for the v0.6.0 UI, carried forward in v0.7.0/v0.8.0; the v0.8.0 Setup page and in-process configuration reload are covered by unit/integration tests and still require a manual browser smoke.** The UI is a **limited Phase 4 early slice**: local approvals, read-only monitoring, workspace registration/permission administration, and a first-run/setup editor for Tunnel, Agent, and Desktop Handoff. It is **not** an audit system, a multi-user console, or a complete Phase 4 approval UI. The optional Windows tray opens this UI in the default browser.
 
 ## 1. Purpose and Scope
 
@@ -17,6 +17,7 @@ Implemented pages:
 | Page | Capabilities |
 | --- | --- |
 | Overview | Health, version, uptime, tunnel state, runtime, capabilities, workspaces, recent tasks |
+| Setup | First-run/ongoing setup: Tunnel ID/runtime key/proxy, workspace path/preset, OpenCode Agent, Desktop Handoff; saves v6 config and applies through an in-process service reload |
 | Approvals | Pending/approved/denied/expired/used/all lists, details, TTL countdown, **Approve once** and **Deny** |
 | Tasks | List/filter, detail, output, tool names, logs, result, errors (read-only) |
 | Sessions | List/filter, detail, current task, Bridge task messages (read-only) |
@@ -26,7 +27,8 @@ Explicit non-goals in this slice:
 
 - File browsing/editing, ChangeSets, Git writes
 - Agent prompt submission, session create/close/resume, task cancellation
-- Server/tunnel/Agent/approval configuration editing or setup (workspace registration/permissions are in scope)
+- Server host/port, security, approvals, logging, or arbitrary command-path editing
+- Editing an existing runtime key readback: runtime keys are write-only and never returned
 - Audit log, approval attribution, signed approvals, multi-user/TLS
 - Any UI exposure through the Tunnel
 - New MCP tools or configuration fields
@@ -53,6 +55,21 @@ This is **not** the `Tunnel UI` line printed by `tunnel-client` (a different loc
 
 With `--no-ui`, `/ui` and `/api` remain `404` and the HTTP surface is unchanged.
 
+### 2.1 Setup and live apply
+
+The `setup.status` RPC returns redacted config state (workspace count, tunnel enabled/ID/proxy, `runtimeKeyConfigured`, Agent/Desktop detection, tunnel-client source/version). It never returns the runtime key.
+
+The `setup.apply` RPC accepts Tunnel, Workspace, Agent, and Desktop Handoff changes. It:
+
+1. rejects `BRIDGE_BUSY` if a task is queued/running;
+2. writes the same v6 `config.json` as the CLI via the shared config store;
+3. asks the runtime to build a fresh service graph and swap the MCP handler in place;
+4. keeps the HTTP listener and per-start UI token, so no browser re-authentication or tray restart is needed.
+
+Enabling Agent/Desktop changes the MCP tool list on the next `tools/list`; clients that cache tools must refresh. Server/security/approvals/logging settings are not editable in this page and still require a process restart.
+
+Runtime-key input is a local write-only password field: it is sent in the JSON body over loopback HTTP, stored in the plaintext config, cleared from the form after save, and never placed in URLs, logs, `/health`, MCP responses, or `setup.status`.
+
 ## 3. Security Model
 
 - Only the existing loopback bind is allowed; the UI cannot be configured on `0.0.0.0` or a LAN address.
@@ -74,7 +91,7 @@ With `--no-ui`, `/ui` and `/api` remain `404` and the HTTP surface is unchanged.
 - The workspace admin page displays the configured absolute path and accepts a new absolute path. This field is local to the token-protected UI; it is never added to MCP summaries, `/health`, logs, or Tunnel payloads.
 - Removing a workspace registration never deletes files on disk. Removal and path changes are blocked while that workspace has active tasks or non-closed Bridge sessions. A task that is already running keeps its captured root/permissions until it finishes; the change applies to subsequent operations.
 
-**Not a security boundary:** a same-user process can read the plaintext approval/task/session stores and can read `config.json`. The UI token also acts as a config-admin bearer secret for workspace registration/permissions; it protects against other browser origins and casual access, but it does not create multi-user authorization, audit, or OS isolation.
+**Not a security boundary:** a same-user process can read the plaintext approval/task/session stores and can read `config.json`. The UI token also acts as a local setup/config-admin bearer secret for workspace registration/permissions plus Tunnel/Agent/Desktop setup (including replacing the tunnel runtime key); it protects against other browser origins and casual access, but it does not create multi-user authorization, audit, or OS isolation. The tunnel runtime key is write-only in the UI, but it is still a plaintext local secret in `config.json`.
 
 **Do not expose the UI through the Tunnel.** `tunnel-client` is configured for `/mcp`; `/ui` and `/api` are local-only. There is no TLS or remote-access mode for the UI.
 
@@ -112,8 +129,10 @@ Failure:
 | `workspaces.create` | `path`, `id?`, `name?`, `permissions?` | Canonicalizes path, persists, applies live |
 | `workspaces.update` | `workspaceId`, `name?`, `path?`, `permissions?` | Rename/path/permissions; path change requires idle workspace |
 | `workspaces.delete` | `workspaceId` | Removes registration only; blocked by active tasks/sessions |
-| `workspaces.reload` | — | Applies external config edits to the running process |
-| `agents.list` | — | Registered agent descriptors |
+| `workspaces.reload` | - | Applies external config edits to the running process |
+| `setup.status` | - | Redacted setup/config state; never returns the runtime key |
+| `setup.apply` | `tunnel`, `workspace`, `agent`, `desktop` | Saves v6 config and reloads services in place; rejects active tasks |
+| `agents.list` | - | Registered agent descriptors |
 | `approvals.list` | `status?`, `limit?` | Default 100, max 500; returns `enabled`, `total`, `truncated` |
 | `approvals.get` | `approvalId` | Single approval |
 | `approvals.approve` | `approvalId` | One-shot state transition; blocked when approvals are disabled |
@@ -172,6 +191,7 @@ Verified locally on 2026-12-04 with a real Chromium browser:
 - Missing/wrong token returned `401`; wrong Host/Origin returned `403`; `OPTIONS`/GET on `/api/rpc` returned `405`; `text/plain` returned `415`; oversized bodies returned `413`.
 - Workspace administration was exercised over real local HTTP and the real browser: create from the `coding` preset, immediate `workspaces.list` visibility (no restart), edit `filesystem.write` to `deny` and see the live list change, duplicate-path `409`, invalid read-policy `400`, external config edit → `reloadRequired` → `workspaces.reload`, delete, and confirmation that the workspace directory still exists.
 - The delete/path-change busy guard is covered by a unit test with an active task; permission-only updates are verified to apply while active work exists.
+- v0.8.0 Setup/status/apply and in-process reload are covered by unit/integration tests (including the real CLI control channel and a temporary workspace); the Setup form itself still needs a manual browser smoke.
 - `bun run typecheck`, `bun run lint`, `bun run test`, and `bun run build` pass.
 
 Not verified in this slice:
@@ -188,6 +208,8 @@ Not verified in this slice:
 - Polling is used instead of an event stream. Pages refresh on an interval and pause when hidden.
 - Approval lists are capped at 500 records; the task list is capped at 100 records per request; logs at 1000 entries per request.
 - No frontend test harness or screenshots are part of the repository; UI changes require a manual browser smoke test.
+- Setup applies by rebuilding the service graph in place; active tasks block apply. Enabling/disabling Agent or Desktop changes the MCP tool list, and caching MCP clients may need to refresh.
+- Server host/port, security, approvals, logging, and arbitrary command paths are not editable from Setup. Runtime keys and `config.json` remain plaintext local files.
 - Workspace edits apply to subsequent operations. A task that is already running keeps its captured workspace root and permissions until it finishes; the UI does not claim live revocation of in-flight work.
 - External `config.json` edits (CLI or hand edit) are not watched; use “Reload config” on the workspace page or restart.
 - Only workspace registration/permissions are editable. Server, tunnel, Agent, approval, security, and logging configuration remain file/CLI-managed.
