@@ -1,7 +1,11 @@
 import { existsSync } from "node:fs";
 import { Command } from "commander";
 import { configPath, loadConfigFile, saveConfig } from "../../config/index.js";
-import { type BridgeConfig, createDefaultConfig, parseConfig } from "../../config/schema.js";
+import {
+  type BridgeConfig,
+  createInitialConfig,
+  parseConfig,
+} from "../../config/schema.js";
 import { detectDesktopCommand } from "../../desktop/launcher.js";
 import { BridgeError, ConfigError } from "../../shared/errors.js";
 import { installTunnel } from "../../tunnel/install.js";
@@ -132,7 +136,7 @@ export function applySetup(config: BridgeConfig, input: SetupInput): BridgeConfi
 }
 
 function loadOrCreateConfig(env: NodeJS.ProcessEnv): BridgeConfig {
-  if (!existsSync(configPath({ env }))) return createDefaultConfig();
+  if (!existsSync(configPath({ env }))) return createInitialConfig();
   return loadConfigFile({ env });
 }
 
@@ -353,10 +357,7 @@ export async function runSetup(
 
     enableDesktop =
       options.desktopHandoff ??
-      (await prompter.confirm(
-        "Enable OpenCode Desktop Handoff?",
-        existing.agents.opencode.desktop.enabled,
-      ));
+      (await prompter.confirm("Enable OpenCode Desktop Handoff?", true));
     if (enableDesktop) {
       const detected = detectDesktopCommand({
         command: options.desktopCommand ?? desktopCommand,

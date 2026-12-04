@@ -10,7 +10,11 @@ import {
   serviceUrls,
 } from "../../src/config/index.js";
 import { configPath, resolveConfigHome } from "../../src/config/paths.js";
-import { createDefaultConfig, parseConfig } from "../../src/config/schema.js";
+import {
+  createDefaultConfig,
+  createInitialConfig,
+  parseConfig,
+} from "../../src/config/schema.js";
 import { ConfigError } from "../../src/shared/errors.js";
 import { VERSION } from "../../src/shared/version.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
@@ -1025,7 +1029,7 @@ describe("config lifecycle", () => {
     const created = initConfig({ env: { AGENT_BRIDGE_HOME: home } });
     expect(created.path).toBe(join(home, "config.json"));
     expect(created.config.version).toBe(6);
-    expect(created.config).toEqual(createDefaultConfig());
+    expect(created.config).toEqual(createInitialConfig());
 
     const raw = JSON.parse(readFileSync(created.path, "utf8")) as { version: number };
     expect(raw.version).toBe(6);
@@ -1054,7 +1058,7 @@ describe("config lifecycle", () => {
     writeFileSync(path, JSON.stringify({ version: 1, server: { port: 1234 } }), "utf8");
 
     initConfig({ env: { AGENT_BRIDGE_HOME: home } }, { force: true });
-    expect(loadConfig({ env: { AGENT_BRIDGE_HOME: home } })).toEqual(createDefaultConfig());
+    expect(loadConfig({ env: { AGENT_BRIDGE_HOME: home } })).toEqual(createInitialConfig());
     expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(6);
   });
 

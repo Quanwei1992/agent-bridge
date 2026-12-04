@@ -1072,3 +1072,22 @@ export function parseConfig(input: unknown): BridgeConfig {
 export function createDefaultConfig(): BridgeConfig {
   return parseConfig({ version: CONFIG_VERSION });
 }
+
+/**
+ * Config written by `init`/first-run `setup`: same schema as the default, with
+ * Desktop Handoff enabled. Existing configs with an explicit `false` are not
+ * rewritten.
+ */
+export function createInitialConfig(): BridgeConfig {
+  const config = createDefaultConfig();
+  return {
+    ...config,
+    agents: {
+      ...config.agents,
+      opencode: {
+        ...config.agents.opencode,
+        desktop: { ...config.agents.opencode.desktop, enabled: true },
+      },
+    },
+  };
+}

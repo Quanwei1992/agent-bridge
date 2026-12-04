@@ -4,7 +4,12 @@ import { dirname, join } from "node:path";
 import { ConfigError, errorMessage, isErrnoError } from "../shared/errors.js";
 import type { LogLevel } from "../shared/logger.js";
 import { configPath, type PathContext } from "./paths.js";
-import { type BridgeConfig, createDefaultConfig, parseConfig } from "./schema.js";
+import {
+  type BridgeConfig,
+  createDefaultConfig,
+  createInitialConfig,
+  parseConfig,
+} from "./schema.js";
 
 export type ConfigContext = PathContext;
 
@@ -128,7 +133,7 @@ export function initConfig(
     throw new ConfigError(`Config already exists at ${path}. Use --force to overwrite it.`);
   }
 
-  const config = createDefaultConfig();
+  const config = createInitialConfig();
   const directory = dirname(path);
 
   try {
@@ -245,6 +250,7 @@ export {
   createDefaultApprovalsConfig,
   createDefaultConfig,
   createDefaultOpenCodeAgentConfig,
+  createInitialConfig,
   createDefaultSecurityConfig,
   DEFAULT_APPROVAL_TTL_SECONDS,
   DEFAULT_BLOCKED_PATHS,
