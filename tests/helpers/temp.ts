@@ -1,15 +1,21 @@
-import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, sep } from "node:path";
 
+/**
+ * Returns the canonical temporary base. GitHub Actions sets TEMP to an 8.3
+ * short path (for example C:\Users\RUNNER~1\...), while workspace roots are
+ * canonicalized to the long form. Returning the short form makes path
+ * comparisons and workspace-root redaction inconsistent.
+ */
 function preferredTempBase(): string {
   const opencode = join(tmpdir(), "opencode");
-  return existsSync(opencode) ? opencode : tmpdir();
+  return realpathSync.native(existsSync(opencode) ? opencode : tmpdir());
 }
 
 export async function makeTempDirectory(prefix: string): Promise<string> {
-  return mkdtemp(join(preferredTempBase(), prefix));
+  return realpath(await mkdtemp(join(preferredTempBase(), prefix)));
 }
 
 /**
