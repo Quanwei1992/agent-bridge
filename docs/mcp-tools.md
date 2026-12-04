@@ -1,6 +1,8 @@
-# MCP Tools (v0.4.0)
+# MCP Tools (v0.5.0)
 
-Agent Bridge 0.4.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six session tools are also registered, for **33 total**; when the Agent is disabled, the session tools are absent from `tools/list`. There are no MCP resources, prompts, sampling, or elicitation. Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**; an earlier 35 KB target is **not met**, and no module gating exists beyond the session tools.
+Agent Bridge 0.5.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six Bridge session tools are also registered for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches the server exposes **39 tools**. Tools absent from `tools/list` are not merely denied. There are no MCP resources, prompts, sampling, or elicitation.
+
+Desktop Handoff is **partially supported** on OpenCode Desktop 2.4.4: native session creation, inbox queuing without inference, open requests, and bounded native reads work; composer draft write for an existing session and navigation confirmation do not. See section 35.
 
 All path parameters must be **workspace-relative paths**; MCP success/error output from file/Git/context tools must not contain absolute host paths. Agent output replaces known workspace roots, but model-generated content must still be treated as untrusted data.
 
@@ -14,7 +16,7 @@ All path parameters must be **workspace-relative paths**; MCP success/error outp
 | 2025-era clients | Stateless compatibility |
 | Health endpoint | `GET/HEAD http://127.0.0.1:8765/health` |
 | Authentication | Optional `X-Agent-Bridge-Token` (when the `authTokenEnv` environment variable exists) |
-| Tool count | 27 default; 33 when `agents.opencode.enabled=true` |
+| Tool count | 27 default; 33 with Agent or Desktop Handoff; 39 with both |
 
 The server creates a new `McpServer` for every HTTP request; tool calls themselves are stateless. The SDK's `maxToolInputElements` is 10,000, limiting the total number of array elements and object members in `arguments` of a single `tools/call`.
 
@@ -160,7 +162,7 @@ To complete an approval-gated operation: review/approve locally with the `agent-
 
 ### 1.4 Annotations
 
-Read-only tools (21 of the default 27; 24 of 33 with sessions), including `bridge_health`, `workspace_status`, `workspace_context`, `git_show`, `git_branch_list`, `agent_list`, `agent_task_status`, `task_list`, `task_logs`, `task_result`, `agent_session_list`, `agent_session_info`, and `agent_session_messages`:
+Read-only tools (21 of the default 27; 24 of 33 with sessions; 26 of 39 with both), including `bridge_health`, `workspace_status`, `workspace_context`, `git_show`, `git_branch_list`, `agent_list`, `agent_task_status`, `task_list`, `task_logs`, `task_result`, `agent_session_list`, `agent_session_info`, `agent_session_messages`, `agent_desktop_status`, and `agent_native_session_info`:
 
 ```json
 {
@@ -324,7 +326,7 @@ Output fields:
 | --- | --- | --- |
 | `status` | `"ok"` | Always `ok` at present. |
 | `name` | `"agent-bridge"` | Application name. |
-| `version` | string | Currently `0.4.0`. |
+| `version` | string | Currently `0.5.0`. |
 | `uptimeSeconds` | integer >= 0 | Whole seconds since startup. |
 | `transport` | `"streamable-http"` | Fixed value. |
 | `protocol.modern` | `"2026-07-28"` | Modern protocol version. |
@@ -336,7 +338,8 @@ Output fields:
 | `runtime.bun` | string, optional | Only present under Bun. |
 | `runtime.platform` | string | Such as `win32`. |
 | `runtime.arch` | string | Such as `x64`. |
-| `capabilities` | string[] | Base: `["bridge.health","workspace","workspace.context","filesystem","filesystem.batch","filesystem.changeset","git.read","git.refs","approval.local","task.store","task.logs"]`; `approval.local` is omitted when local approvals are disabled. When `agents.opencode.enabled=true`, `agent.opencode`, `agent.tasks`, and `agent.sessions` are appended. |
+| `capabilities` | string[] | Base: `["bridge.health","workspace","workspace.context","filesystem","filesystem.batch","filesystem.changeset","git.read","git.refs","approval.local","task.store","task.logs"]`; `approval.local` is omitted when local approvals are disabled. When `agents.opencode.enabled=true`, `agent.opencode`, `agent.tasks`, and `agent.sessions` are appended. When Desktop Handoff is enabled, `desktop.handoff` is appended. |
+| `desktopHandoff` | object | Always present: `configured`, `available`, `serverConnected`, optional `version`/`errorCode`, `capabilities`, `warnings`, `checkedAt`, `stale`. When disabled it reports `configured:false`, `available:false`, `errorCode:"DESKTOP_DISABLED"`. No URL/password/path. |
 
 Example output (Node):
 
@@ -344,7 +347,7 @@ Example output (Node):
 {
   "status": "ok",
   "name": "agent-bridge",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "uptimeSeconds": 12,
   "transport": "streamable-http",
   "protocol": {
@@ -1848,7 +1851,7 @@ The following capabilities have **no settled names, parameters, or return schema
 | Git stage/commit/write | Not scheduled | Unimplemented; `git.stage`/`git.commit` permissions are reserved. |
 | Approval UI, multi-user/TLS, OS sandbox | Phase 4 | Unimplemented. |
 
-Task and session persistence is implemented (file-backed); `task_retry` and session resume/attach/abort tools are not implemented. There are also **no MCP resources or prompts** in v0.4.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
+Task, session, and handoff metadata persistence is implemented (file-backed); `task_retry`, session resume/attach/abort, composer-draft injection, and navigation confirmation are not implemented. There are also **no MCP resources or prompts** in v0.5.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
 
 ## 38. Client Integration
 
@@ -1866,13 +1869,38 @@ bun examples/call-bridge-health.ts
 
 If a local token is enabled, the example reads it from `AGENT_BRIDGE_HTTP_TOKEN` (or `AGENT_BRIDGE_TOKEN`) and sends `X-Agent-Bridge-Token`. If the port was changed, set `AGENT_BRIDGE_URL`.
 
+## 35. Desktop Handoff Tools (v0.5.0)
+
+These tools are registered only when `agents.opencode.desktop.enabled=true`. They operate on the **native OpenCode session** (`ses_...`) in the running OpenCode Desktop service, not on a Bridge `ags_` session. They never call `agent_run`, `session.command`, `session.shell`, `generate`, or `prompt` without `resume:false`.
+
+| Tool | Type | Permission | Purpose |
+| --- | --- | --- | --- |
+| `agent_desktop_status` | read-only | none | Probe the local OpenCode Desktop service and report actual capabilities |
+| `agent_native_session_create` | write | `desktop.create` | Create a native session; no inference |
+| `agent_native_session_set_draft` | write | `desktop.draft` | Queue pending input; optionally open a new draft tab when explicitly enabled |
+| `agent_native_session_open` | write | `desktop.open` | Request `opencode://session/<id>`; navigation is not confirmed |
+| `agent_native_session_info` | read-only | `desktop.read` | Bounded assistant text, status and inbox counts |
+| `agent_native_session_handoff` | write | `desktop.create`/`draft`/`open` | Create/queue/open in one call |
+
+Common result semantics:
+
+- `executionTriggered` is always `false`.
+- `nativeSessionId` is a bearer handle; do not put it in shared docs or URLs.
+- `agent_native_session_open` returns `navigationRequested` and `desktopOpened` separately. `desktopOpened` is `false` on 2.4.4 because no acknowledgement exists.
+- `agent_native_session_set_draft` with an existing session returns `writeMode: "queued_input"` and `draftWritten: false`; OpenCode 2.4.4 has no composer-draft API. The queue can be sent/removed/reordered in Desktop, but not edited in place.
+- `agent_native_session_handoff` defaults to `native_queue` and returns `status: "partially_completed"` when navigation is requested but unconfirmed. The content is not promised to be in the composer.
+- The `desktop_draft` strategy is opt-in (`allowComposerDraftLink=true`), creates a new draft tab rather than a native session, and puts the full prompt in a deep-link URL; Desktop/OS logging may retain it.
+- File fallback writes `.agent-bridge/handoffs/<handoffId>.md` only when `filesystem.write=allow` and `desktop.draft` permits it. It is a file, not a Desktop draft.
+
+Common error codes: `DESKTOP_DISABLED`, `DESKTOP_DISCOVERY_FAILED`, `DESKTOP_SERVER_UNAVAILABLE`, `DESKTOP_AUTH_FAILED`, `DESKTOP_VERSION_UNSUPPORTED`, `DESKTOP_PROJECT_NOT_FOUND`, `DESKTOP_WORKSPACE_MISMATCH`, `NATIVE_SESSION_NOT_FOUND`, `NATIVE_SESSION_INVALID`, `NATIVE_SESSION_BUSY`, `DESKTOP_DRAFT_UNSUPPORTED`, `DESKTOP_COMMAND_NOT_FOUND`, `DESKTOP_LAUNCH_FAILED`, `DESKTOP_RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `APPROVAL_REQUIRED`.
+
 Using MCP Inspector:
 
 ```powershell
 npx -y @modelcontextprotocol/inspector
 ```
 
-Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. Integration tests verify via real local HTTP that `tools/list` returns the 27 default tools; with `agents.opencode.enabled=true`, the six session tools are registered for 33. Online Tunnel/ChatGPT is **unverified**.
+Select Streamable HTTP and enter the URL; if a token is enabled, add `X-Agent-Bridge-Token` to the request headers. Integration tests verify via real local HTTP that `tools/list` returns the 27 default tools; enabling the Agent adds six session tools (33), enabling Desktop Handoff adds six native tools, and enabling both yields 39. Online Tunnel/ChatGPT is **unverified**.
 
 Agent example:
 

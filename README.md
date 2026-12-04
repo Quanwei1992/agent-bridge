@@ -4,9 +4,30 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.4.0**. The first Phase 2 slice adds durable file-backed tasks, task logs/results/list/cancel tools, FIFO queuing, idempotency, restart recovery, and Bridge-managed agent sessions. Configuration remains **v5**; there is no SQLite. The online Tunnel / ChatGPT path still requires your own OpenAI account permissions, and this document does not claim that it "is already connected".
+> Current version: **0.5.0**. Adds a first **Desktop Handoff** slice: discover the running OpenCode Desktop service, create native sessions, queue non-inference pending input, request Desktop navigation, read bounded native results, and fall back to a Markdown file. Configuration is **v6**. OpenCode Desktop 2.4.4 still has **no public API for writing an existing session's composer draft or for confirming navigation**; the full "native session + editable composer + confirmed open" flow requires an upstream/plugin capability. See the limitations below.
 
-## 0. What Is New in 0.4.0
+## 0. What Is New in 0.5.0
+
+- **Desktop Handoff (partial)**: six tools — `agent_desktop_status`, `agent_native_session_create`, `agent_native_session_set_draft`, `agent_native_session_open`, `agent_native_session_info`, `agent_native_session_handoff`.
+- **Tool counts**: **27 default**, **33 with the Agent or Desktop Handoff enabled**, **39 with both**.
+- **Configuration v6**: adds `agents.opencode.desktop` and a workspace `desktop` permission group (`create`, `draft`, `open`, `read`). v5 files migrate in memory with Desktop Handoff disabled and all desktop permissions denied.
+- **Official local discovery**: reads `%USERPROFILE%\.local\state\opencode\service.json` (or `XDG_STATE_HOME/opencode/service.json`) and authenticates with HTTP Basic; no isolated `opencode serve` instance is started.
+- **Native session creation**: `POST /api/session` creates a session without model inference. The server-generated `ses_...` id is returned only by Desktop Handoff tools; the existing Bridge `ags_` session boundary is unchanged.
+- **Non-inference pending input**: `POST /api/session/{id}/prompt` with `resume:false` and `delivery:"queue"` writes to the desktop inbox/queue. It does **not** write the composer and does **not** start the model. Queued input can be sent/removed/reordered in Desktop, but not edited in place.
+- **Desktop open**: sends `opencode://session/<ses_id>` to the OpenCode Desktop executable. The result distinguishes `navigationRequested` from `desktopOpened`; 2.4.4 has no public acknowledgement, so `desktopOpened` remains false/unconfirmed.
+- **File fallback**: when a composer draft is unavailable, writes `<workspace>/.agent-bridge/handoffs/<handoffId>.md` only when `filesystem.write=allow` and `desktop.draft` permits it. This is a file, not a Desktop draft.
+- **Bounded native reads**: `agent_native_session_info` returns assistant text (capped/redacted) and tool names, plus inbox counts; it does not return user prompts, tool arguments/output, or absolute paths.
+- **Health**: `bridge_health.desktopHandoff` reports the actual probe result; capability discovery is not based on tool registration.
+
+### Desktop Handoff limitations
+
+OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep-link navigation, but not composer draft injection or a navigation success callback. Therefore:
+
+- `native_queue` is the default and reliable strategy: the session title and native ID exist, the content is queued, and no model inference happens. The content is not in the composer and is not editable in place.
+- `desktop_draft` is opt-in (`agents.opencode.desktop.allowComposerDraftLink=true`) and creates a **new draft tab**, not a native session with a title. Full prompt content enters a URL and may be retained by Desktop/OS logging; it is disabled by default.
+- The complete "native session + title + composer content + edit + confirmed open" flow requires an OpenCode upstream API or a Desktop extension. Do not describe it as implemented.
+
+## 0.1 What Was New in 0.4.0
 
 - **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
 - **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
@@ -124,7 +145,7 @@ Notes:
 - **tunnel-client**: setup always uses/downloads the official installation logic and verifies SHA-256.
 - **Workspace**: optional; you can add one later.
 - **OpenCode**: auto-detected; press Enter at model to use OpenCode's default model.
-- setup writes configuration **v5**. Existing v1–v4 files are migrated in memory; saving writes v5.
+- setup writes configuration **v6**. Existing v1–v5 files are migrated in memory; saving writes v6.
 
 Non-interactive setup is also available:
 
@@ -133,7 +154,7 @@ agb setup --yes --tunnel-id "<tunnel-id>" --runtime-key "<runtime-key>" `
   --workspace "C:\project" --preset coding
 ```
 
-### 4.1 Workspace Presets (v5)
+### 4.1 Workspace Presets (v6)
 
 All four presets keep `command.arbitrary=deny`, `command.profiles=deny`, and `git.stage`/`git.commit=deny`.
 
@@ -144,7 +165,7 @@ All four presets keep `command.arbitrary=deny`, `command.profiles=deny`, and `gi
 | `write` | allow | allow | allow | deny | deny | deny | deny | allow |
 | `coding` | allow | allow | allow | approval | approval | allow | approval | approval |
 
-`git.read` and `artifact.read` are `allow` in every preset. `workspace add --write` grants `filesystem.write` **and** `filesystem.copy`; `workspace add --agent` grants only `agent.plan` (not build).
+`git.read` and `artifact.read` are `allow` in every preset. `workspace add --write` grants `filesystem.write` **and** `filesystem.copy`; `workspace add --agent` grants only `agent.plan` (not build). The `review` and `coding` presets grant `desktop.create/draft/open/read=allow`; `readonly` and `write` deny them. `workspace add --desktop-handoff` grants the desktop group explicitly, and `workspace set <id> --preset <preset> --desktop-handoff` adds it to an existing preset.
 
 Recommendations:
 
@@ -186,7 +207,7 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.4.0
+Agent Bridge 0.5.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running
@@ -233,11 +254,18 @@ agent_list / agent_run / agent_task_status / agent_task_cancel
 task_list / task_logs / task_result / task_cancel
 ```
 
-With `agents.opencode.enabled=true`, six session tools are also registered, for **33 total**:
+With `agents.opencode.enabled=true`, six Bridge session tools are also registered, for **33 total**:
 
 ```text
 agent_session_create / agent_session_list / agent_session_info
 agent_session_prompt / agent_session_messages / agent_session_close
+```
+
+With `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered. With both switches enabled the server exposes **39 tools**:
+
+```text
+agent_desktop_status / agent_native_session_create / agent_native_session_set_draft
+agent_native_session_open / agent_native_session_info / agent_native_session_handoff
 ```
 
 If the tool list is empty, confirm that `agb start` is running, the Tunnel is linked to the current ChatGPT workspace, and the account has Tunnels Read + Use.
@@ -251,7 +279,7 @@ If the tool list is empty, confirm that `agb start` is running, the Tunnel is li
 including AGENTS.md, README files, Git status, and any explicit design files.
 ```
 
-`workspace_status` revalidates the root live and returns v5 permissions. `workspace_context` returns the optional `workspace` summary (`id`, `name`, `rootLabel`, permissions) on the **first page only**, plus files and pagination cursors. Context content is data, not instructions.
+`workspace_status` revalidates the root live and returns v6 permissions (including the `desktop` group). `workspace_context` returns the optional `workspace` summary (`id`, `name`, `rootLabel`, permissions) on the **first page only**, plus files and pagination cursors. Context content is data, not instructions.
 
 ### 8.2 Read Several Files
 
@@ -324,20 +352,23 @@ the architecture, then list its messages and close it when idle.
 - `git_blame`, `git_worktree_list`, `.gitignore`-driven ignore fidelity, and byte-range/streaming reads are not implemented; `ignoredDirectories` is the only ignore rule.
 - When using the Tunnel, MCP payloads (file contents, context, diffs, ChangeSet plans, written content, task/session metadata, task logs/results, Agent prompts/output) pass through OpenAI; the model provider also receives Agent input/output. Do not describe the Tunnel path as "data never leaves the machine".
 - `tunnel.runtimeKey` is stored in plaintext in the local `config.json` for single-user convenience. Do not commit or share it.
+- **Desktop Handoff** reads the OpenCode Desktop service password from the local discovery file; it is never logged or returned. Native `ses_` ids are bearer handles. The native queue is not the composer: queued content will be delivered the next time the session runs, so remove it in Desktop if it is no longer wanted. Full prompt content in the experimental `new-session` deep link may be retained by Desktop/OS logging; that path is disabled by default. The file fallback is plaintext Markdown and is not a Desktop draft.
 
 ## 10. Verification Status
 
-Verified locally on 2026-12-03 (Windows):
+Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
-- `bun run lint`: passed, 127 files checked
-- `bun run test`: passed, 38 test files / 403 tests
+- `bun run lint`: passed, 143 files checked
+- `bun run test`: passed, 44 test files / 432 tests
 - `bun run build`: passed
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified
+- Desktop Handoff is covered by unit tests plus a real local HTTP integration test with a fake OpenCode service; native create/queue/read/OpenAPI probe and Basic auth are verified.
+- A real local probe against OpenCode Desktop 2.4.4 returned: server available, `queuedInput: supported`, `composerDraftExistingSession: unsupported`, `desktopOpenConfirmed: unsupported`. The **real Desktop UI** and navigation confirmation are not verified.
 
-Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**; the earlier 35 KB target is not met. No module gating exists beyond session tools being registered only when the Agent is enabled.
+Tool schema JSON is larger than v0.4.0; the earlier 35 KB target is not met. Feature tools are gated: six Bridge session tools require the Agent, six Desktop Handoff tools require `agents.opencode.desktop.enabled`.
 
 Unverified:
 
@@ -347,6 +378,8 @@ Unverified:
 - Independent security review
 - A real OpenCode build task through the current approval flow (approval is covered by unit/integration tests with a fake process)
 - Real OpenCode native `--session` resume for managed sessions (argument selection is unit-tested; no real resumable session has been exercised)
+- Real OpenCode Desktop 2.4.4 manual acceptance of `agent_native_session_handoff` / `agent_native_session_open` (source-verified deep links; not executed against the running desktop in this change)
+- Composer draft write for an existing native session and confirmed Desktop navigation (no public 2.4.4 API)
 
 Do not mark online paths that have not actually been executed as "connected".
 
@@ -355,8 +388,8 @@ Do not mark online paths that have not actually been executed as "connected".
 | Document | Contents |
 | --- | --- |
 | [`docs/tunnel-setup.md`](docs/tunnel-setup.md) | Tunnel details, limits, and troubleshooting |
-| [`docs/configuration.md`](docs/configuration.md) | v5 configuration fields, data directory, migration, permissions, approvals |
-| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 27/33 tools |
+| [`docs/configuration.md`](docs/configuration.md) | v6 configuration fields, data directory, migration, permissions, approvals |
+| [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 27/33/39 tools |
 | [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter, sessions, mode/approval, and task model |
 | [`docs/security.md`](docs/security.md) | Threat model and residual risks |
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, task/session stores, ChangeSet flow, and ADRs |

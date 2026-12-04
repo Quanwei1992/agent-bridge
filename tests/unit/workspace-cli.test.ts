@@ -101,6 +101,7 @@ describe("addWorkspaceToConfig", () => {
         agent: { plan: "deny", build: "deny" },
         command: { profiles: "deny", arbitrary: "deny" },
         artifact: { read: "allow", upload: "deny" },
+        desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
       },
     });
     expect(result.config.workspaces).toHaveLength(1);
@@ -138,6 +139,7 @@ describe("addWorkspaceToConfig", () => {
       agent: { plan: "allow", build: "deny" },
       command: { profiles: "deny", arbitrary: "deny" },
       artifact: { read: "allow", upload: "deny" },
+      desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
     });
   });
 
@@ -160,6 +162,7 @@ describe("addWorkspaceToConfig", () => {
       agent: { plan: "allow", build: "approval" },
       command: { profiles: "deny", arbitrary: "deny" },
       artifact: { read: "allow", upload: "approval" },
+      desktop: { create: "allow", draft: "allow", open: "allow", read: "allow" },
     });
   });
 
@@ -195,6 +198,7 @@ describe("addWorkspaceToConfig", () => {
       agent: { plan: "allow", build: "approval" },
       command: { profiles: "deny", arbitrary: "deny" },
       artifact: { read: "allow", upload: "approval" },
+      desktop: { create: "allow", draft: "allow", open: "allow", read: "allow" },
     });
     expect(updated.workspaces[0]?.path).toBe(added.workspace.path);
   });
@@ -306,7 +310,7 @@ describe("workspace config persistence", () => {
     const reloaded = loadConfigFile(context);
     expect(reloaded.server.port).toBe(8765);
     expect(reloaded.workspaces).toEqual([added.workspace]);
-    expect(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).version).toBe(5);
+    expect(JSON.parse(readFileSync(join(home, "config.json"), "utf8")).version).toBe(6);
   });
 
   it("migrates a v1 file when editing and writes v5", () => {
@@ -325,7 +329,7 @@ describe("workspace config persistence", () => {
       server: { port: number };
       workspaces: unknown[];
     };
-    expect(onDisk.version).toBe(5);
+    expect(onDisk.version).toBe(6);
     expect(onDisk.server.port).toBe(9005);
     expect(onDisk.workspaces).toHaveLength(1);
   });

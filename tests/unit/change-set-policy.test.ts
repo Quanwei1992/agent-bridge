@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 describe("FileChangeSetPolicy", () => {
-  it("maps v5 file permissions and refuses approvals when disabled", async () => {
+  it("maps v6 file permissions and refuses approvals when disabled", async () => {
     const root = await makeTempDirectory("agent-bridge-phase1-policy-");
     tempDirectories.push(root);
     await mkdir(join(root, "workspace"));
@@ -24,7 +24,7 @@ describe("FileChangeSetPolicy", () => {
     const dataDir = join(root, "data");
 
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         {
           id: "policy",

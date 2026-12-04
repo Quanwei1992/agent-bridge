@@ -15,17 +15,17 @@ This repository once experienced an incident where an AI Agent deleted a user di
 
 ## 1. Project and Phase
 
-Agent Bridge is a local-first MCP bridge service. The current release is **v0.4.0**. It completes the **Phase 1 foundation** (workspaces, files, read-only Git, workspace context/status, bounded batches, explicit ChangeSets, local approvals, Git ref reads) and the **first Phase 2 slice**: durable file-backed tasks and Bridge-managed agent sessions:
+Agent Bridge is a local-first MCP bridge service. The current release is **v0.5.0**. It completes the **Phase 1 foundation** (workspaces, files, read-only Git, workspace context/status, bounded batches, explicit ChangeSets, local approvals, Git ref reads), the **first Phase 2 slice** (durable file-backed tasks and Bridge-managed agent sessions), and a **partial Desktop Handoff** slice:
 
 - Local Streamable HTTP MCP service (`/mcp`) and health endpoint (`/health`)
-- Configuration **v5**, unchanged from v0.3.0 (no v6): `agents`, `workspaces`, `security`, `approvals`, `tunnel.runtimeKey`/`command`; v1/v2/v3/v4 files migrate to v5 **in memory**
+- Configuration **v6**: `agents.opencode.desktop`, workspace `desktop` permissions, `agents`, `workspaces`, `security`, `approvals`, `tunnel.runtimeKey`/`command`; v1–v5 files migrate to v6 **in memory**
 - WorkspaceManager, canonical root revalidation, and `allow` / `deny` / `approval` permissions (reads are allow/deny only)
 - Workspace CLI: `workspace add`, `workspace set`, `workspace list`, `workspace remove`; `--preset` / `--write` / `--agent`
 - Local approval CLI: `approvals list|show|approve|deny`
 - `setup` first-run wizard; `start` starts Bridge + `tunnel-client`; `start --local` starts only Bridge
 - Path safety, blocked/ignored paths, symlink/junction rejection, `.git` always blocked
 - 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, 4 task tools, and `bridge_health`; 6 session tools are registered only when `agents.opencode.enabled=true`
-- **27 MCP tools by default; 33 when the OpenCode agent is enabled**
+- **27 MCP tools by default; 33 when the OpenCode Agent or Desktop Handoff is enabled; 39 when both are enabled**
 - `AgentAdapter` / registry / OpenCode adapter / file-backed TaskStore + TaskManager / SessionService
 - Task data lives under `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}`; session data lives under `<dataDir>/sessions/<sessionId>.json`. There is **no SQLite** and no task database.
 - FIFO task queue bounded by global `agents.opencode.maxConcurrent`; task statuses are `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`
@@ -44,11 +44,11 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | --- | --- |
 | `src/index.ts` | Node entry point, calls `runCli` |
 | `src/cli/index.ts` | commander program, command registration, unified error exit |
-| `src/cli/commands/init.ts` | Creates v5 configuration; `--force` overwrites |
+| `src/cli/commands/init.ts` | Creates v6 configuration; `--force` overwrites |
 | `src/cli/commands/setup.ts` | First-run/non-interactive wizard; tunnel, workspace, agent configuration |
 | `src/cli/commands/tunnel.ts` | `tunnel install` downloads/verifies the official tunnel-client |
 | `src/cli/commands/approvals.ts` | `approvals list/show/approve/deny`; local file-backed approval records |
-| `src/cli/presets.ts` | readonly/review/write/coding v5 permission presets |
+| `src/cli/presets.ts` | readonly/review/write/coding v6 permission presets |
 | `src/cli/detect-tools.ts` | OpenCode CLI auto-detection (PATH + desktop app directory) |
 | `src/cli/prompt.ts` | Interactive prompts, hidden input |
 | `src/cli/commands/start.ts` | Foreground startup, builds shared services, graceful SIGINT/SIGTERM shutdown |
@@ -56,13 +56,13 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/cli/commands/doctor.ts` | Node/Bun, configuration, data directory, workspaces, port, tunnel-client, tunnel key, Git, OpenCode checks |
 | `src/cli/commands/workspace.ts` | `workspace add/set/list/remove`; canonicalize paths, presets, default write/agent deny |
 | `src/config/paths.ts` | Platform data directory resolution, injectable platform/env/home for testing |
-| `src/config/schema.ts` | zod v4 strict schema, v5 defaults, v1/v2/v3/v4 schemas, migration, limits |
+| `src/config/schema.ts` | zod v4 strict schema, v6 defaults, v1–v5 schemas, migration, limits |
 | `src/config/index.ts` | Load/migrate/initialize/atomically save configuration, environment variable overrides, URL generation |
 | `src/core/health.ts` | `HealthService` snapshots, no sensitive information; base capabilities include `task.store`/`task.logs`; appends Agent/session capabilities when enabled |
-| `src/core/workspace/types.ts` | `ResolvedWorkspace`, v5 permissions, MCP summary types |
+| `src/core/workspace/types.ts` | `ResolvedWorkspace`, v6 permissions, MCP summary types |
 | `src/core/workspace/workspace-manager.ts` | Canonicalizes at construction; `list()` safe summaries; `require()` revalidates the root on every call |
 | `src/core/workspace/path-safety.ts` | Relative-path normalization, blocked/ignored, symlink/junction, realpath containment |
-| `src/core/workspace/permissions.ts` | `permissionFor` / `assertPermission`; v5 file/Git/Agent/command/artifact policies |
+| `src/core/workspace/permissions.ts` | `permissionFor` / `assertPermission`; v6 file/Git/Agent/desktop/command/artifact policies |
 | `src/approval/types.ts` | Persisted approval record schema, statuses, `apr_<uuid>` ids |
 | `src/approval/store.ts` | Atomic file store under `<dataDir>/approvals`, 0600 best effort |
 | `src/approval/service.ts` | Create/approve/deny/consume, TTL expiry, paramsHash binding, one-shot use |
@@ -74,6 +74,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/sessions/types.ts` | Session ids/statuses/modes, persisted record schema, public summary/message types |
 | `src/sessions/store.ts` | Atomic per-session JSON store under `<dataDir>/sessions`; skips corrupt records without deleting them |
 | `src/sessions/service.ts` | Create/list/info/prompt/messages/close, one-active-task serialization, native-id mapping, restart reconciliation |
+| `src/desktop` | OpenCode Desktop discovery/client, native session adapter, deep-link launcher, handoff metadata store and service |
 | `src/services/filesystem/file-service.ts` | File tree, read, batch read, write/patch (optional `filesystem.write` approval), find, search, stat |
 | `src/services/filesystem/change-set.ts` | Ordered write/patch/copy/move/delete preflight/apply, journal, backups, soft delete, rollback/recovery |
 | `src/services/filesystem/change-set-policy.ts` | Connects ChangeSet decisions to v5 file permissions and approvals |
@@ -86,8 +87,8 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/services/git/git-service.ts` | Read-only Git status/diff/log/show/branch list, ref/OID validation, repository root validation, Git hardening |
 | `src/services/process/run.ts` | Fixed commands/arguments, no shell, timeout and output limits; used only by Git |
 | `src/services/process/probe.ts` | `execFile` fixed-command probing for `doctor` |
-| `src/mcp/server.ts` | `createBridgeMcpServer` + new `McpServer` per request; registers 27 tools, or 33 with sessions when the Agent is enabled |
-| `src/mcp/services.ts` | Shared `BridgeServices` container + `createBridgeServices`; constructs optional SessionService |
+| `src/mcp/server.ts` | `createBridgeMcpServer` + new `McpServer` per request; registers 27 tools, 33 with Agent/Desktop, or 39 with both |
+| `src/mcp/services.ts` | Shared `BridgeServices` container + `createBridgeServices`; constructs optional SessionService/DesktopHandoffService |
 | `src/mcp/transport.ts` | Pure `node:http`, routing, Host/Origin, token, request body limits, startup ChangeSet/task/session recovery, graceful shutdown |
 | `src/mcp/tools/workspace.ts` | Workspace tool registration |
 | `src/mcp/tools/filesystem.ts` | File tool registration |
@@ -95,6 +96,7 @@ Task prompts are memory-only and are never written to the task store, task snaps
 | `src/mcp/tools/agents.ts` | Agent tool registration |
 | `src/mcp/tools/tasks.ts` | `task_list` / `task_logs` / `task_result` / `task_cancel` registration |
 | `src/mcp/tools/sessions.ts` | Six `agent_session_*` tools; registered only when the Agent/session service is enabled |
+| `src/mcp/tools/desktop-handoff.ts` | Six `agent_native_session_*`/`agent_desktop_status` tools; registered only when Desktop Handoff is enabled |
 | `src/mcp/tools/schemas.ts` | Base tool input/output schemas, annotations |
 | `src/mcp/tools/phase1-schemas.ts` | v0.3.0 schemas: workspace status/context, batch read, ChangeSet |
 | `src/mcp/tools/phase2-schemas.ts` | v0.4.0 task/session schemas and pagination limits |
@@ -171,7 +173,7 @@ Notes:
 - Biome only checks files configured in `biome.json` (TS/JSON, etc.), **not Markdown**. Do not use `bun run lint` as documentation validation.
 - `bun run check` does not include the build; when changes affect release/runtime artifacts, run `bun run build` as well.
 - Tests must actually run. Do not fabricate test passes, tunnel connectivity, or successful ChatGPT calls.
-- Current baseline (2026-12-03, v0.4.0): `bun run typecheck`, `bun run lint` (127 files), `bun run test` (38 test files, 403 passing tests), and `bun run build` all pass.
+- Current baseline (2026-12-04, v0.5.0): `bun run typecheck`, `bun run lint` (143 files), `bun run test` (44 test files, 432 passing tests), and `bun run build` all pass.
 - `bun.lock` must stay on the public `https://registry.npmjs.org/`; the project-root `.npmrc` only pins the registry and contains no credentials. Do not switch back to a corporate registry.
 - Use only `tests/helpers/temp.ts` for temporary directories; do not use PowerShell recursive deletion.
 
@@ -212,7 +214,7 @@ Notes:
 - Prompt text is memory-only (held for queued/running execution) and must not be persisted in task metadata, events, results, session records, logs, or snapshots. Task output, results, and log text are persisted and may contain model output, file content, or prompt fragments; treat them as sensitive. Task snapshots never contain prompts, native session ids, pids, or absolute paths. Log text is capped at 16 KiB per event.
 - A Bridge session maps public `ags_<uuid>` to an internal native `ses_<uuid>`. The native id may be persisted but must never be returned by summaries, info, messages, task snapshots, logs, or errors. Session modes are fixed at creation (`plan`/`build`); a session allows one active queued/running/awaiting/cancelling task at a time; close requires an idle session (`SESSION_BUSY` otherwise). Session messages are Bridge task summaries, not a native transcript. Do not add session resume/attach/abort tools without a design document and real OpenCode verification.
 - Tunnel child processes may only be started/stopped through `TunnelSupervisor`; do not `spawn` `tunnel-client` directly from other modules.
-- Configuration is **v5**; v1/v2/v3/v4 are only migrated in memory. `init`/`setup` write v5; `workspace add/remove` and other config saves write v5. Do not silently accept unknown versions or unknown fields.
+- Configuration is **v6**; v1–v5 are only migrated in memory. `init`/`setup` write v6; `workspace add/remove` and other config saves write v6. Do not silently accept unknown versions or unknown fields.
 - v4 migration must preserve `filesystem.read`/`write` and `git.read`; new file actions default to `deny`, Git stage/commit default to `deny`, and `agent.run` maps to `agent.plan`/`agent.build` using the configured OpenCode mode (`build` becomes `approval`). Do not weaken this mapping.
 - Agents must go through `AgentRegistry` / `AgentAdapter`; do not `spawn` OpenCode directly in the MCP handler.
 - OpenCode defaults to `mode=plan`; `build` must be explicitly permitted by `agent.build` and may require a local approval. Do not automatically change the default to `build`, and do not pass `--auto`.
@@ -220,6 +222,11 @@ Notes:
 - `agent_session_prompt` must use the session's fixed workspace, agent, and mode; TaskManager still checks the corresponding Agent policy. A session may submit only one active task at a time.
 - Agent child processes must use `shell: false`, fixed arguments, and a `cwd` of the canonical workspace root; do not concatenate commands or insert prompts into a shell. Managed sessions pass `--session <native id>` and omit `--archived`; one-off tasks pass `--archived`. Native `--session` resume is not verified against a real OpenCode process.
 - The Agent environment must remove `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual environment variable name specified by `authTokenEnv` in the configuration; do not add new paths that leak the Bridge token.
+- Desktop Handoff must connect to the **running** OpenCode Desktop service via the official state discovery file; do not start an isolated `opencode serve`, modify `drafts.sqlite`/`opencode.db`, or simulate keyboard/mouse input.
+- Desktop Handoff must not trigger inference: only `POST /api/session/{id}/prompt` with `resume:false` and `delivery:"queue"`; never call `session.command`, `session.shell`, `generate`, or a prompt without `resume:false`. The queue is not a composer draft; the result must say so.
+- Native `ses_...` ids may be returned by Desktop Handoff tools but must be treated as bearer handles: never log them, put them in URLs, or include them in health output. Existing Bridge `ags_` sessions must still hide their native ids.
+- `desktopOpened` may be true only with a public acknowledgement; otherwise return `navigationRequested:true` and `desktopOpened:false`. Do not use `session.viewed` as a navigation ack.
+- Desktop `serverUrl` must remain loopback; the discovery password is read-only in memory and must never enter logs, health, MCP responses, approvals, or tests. File fallback is plaintext Markdown, not a Desktop draft.
 - `start` starts `tunnel-client` only when `tunnel.enabled=true`; `--local` does not start it. `tunnel.runtimeKey` may only be passed to `tunnel-client` via the child-process environment and must not be written to logs, health output, or MCP responses.
 - `tunnel install` may only download the official GitHub release over HTTPS; it must verify `SHA256SUMS.txt`, extract only the target binary from the ZIP, must not execute other files in the archive, and must not commit the binary to the repository.
 - Agent timeouts/cancellation/output overflow must terminate the process tree; do not just `child.kill()` and pretend cleanup is complete.
@@ -282,7 +289,7 @@ Notes:
 - Integration tests use real local HTTP and port 0, and do not depend on external networks or the real OpenAI service.
 - Cover:
   - Both modern and legacy MCP clients can `tools/list` / `tools/call`
-  - 27 default tool names and 33 names when the Agent is enabled, `bridge_health` schema/annotations, task/session/Agent tool annotations
+  - 27 default tool names, 33 with the Agent or Desktop Handoff, 39 with both, `bridge_health` schema/annotations, task/session/Agent/Desktop tool annotations
   - Wrong Host and wrong Origin return 403
   - Missing token 401, wrong token 401, correct token succeeds
   - Correct token + invalid Host/Origin still 403
@@ -309,7 +316,8 @@ Notes:
   - OpenCode auto-detection: PATH, Windows `.cmd` skipped, desktop app version directory; setup always downloads tunnel-client
   - tunnel-client download: SHA-256 verification, ZIP extraction, bad checksum, missing binary, unsupported platform
   - `TunnelSupervisor` start/stop, environment injection, token header, missing command, abnormal exit, health status
-  - Configuration v5 migration (v1/v2/v3/v4 → v5), `runtimeKey` not in health output, reserved command/artifact fields, strict unknown fields
+  - Configuration v6 migration (v1–v5 → v6), `runtimeKey` not in health output, reserved command/artifact fields, strict unknown fields
+  - Desktop Handoff discovery/auth/native create/queue (`resume:false`)/file fallback/open requested-not-confirmed/info redaction/idempotency/permissions/approvals, and no composer-draft or navigation-confirmation claims
 - Do not use `.skip`, loosen assertions, or fabricate output to "make tests pass". If a test cannot run, clearly report why.
 - Before committing, at minimum run:
 
@@ -325,7 +333,7 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 ## 8. Phase Discipline
 
 - Phase 1 v0.3.0 is complete: workspaces/files/read-only Git, workspace status/context, batch reads, ChangeSets, local approvals, Git ref reads, and the OpenCode adapter/task slice are implemented.
-- Phase 2 first slice v0.4.0 is complete: file-backed task persistence (`<dataDir>/tasks`), task logs/results/list/cancel tools, FIFO queue, idempotency, restart recovery, and Bridge-managed sessions (`<dataDir>/sessions`) with six session tools when the Agent is enabled. There is no SQLite and no task event stream.
+- Phase 2 first slice v0.4.0 is complete: file-backed task persistence (`<dataDir>/tasks`), task logs/results/list/cancel tools, FIFO queue, idempotency, restart recovery, and Bridge-managed sessions (`<dataDir>/sessions`) with six session tools when the Agent is enabled. v0.5.0 adds a **partial Desktop Handoff** slice: official Desktop discovery, native session create/queue/read, open request (unconfirmed), file fallback, config v6 and workspace `desktop` permissions. There is no SQLite and no task event stream.
 - Phase 2 remaining scope is Command/process work: fixed command profiles, process-tree/log capture, stronger retention/pruning policy, and real OpenCode native-session verification. Command tools are **not implemented**; `command.*` permissions remain placeholders. No task/session disk pruning exists.
 - Phase 3 is artifact work: artifact read/upload tools and policy enforcement. `artifact.read`/`artifact.upload` config fields are placeholders only; **no artifact tools exist**.
 - Phase 4 is governance/sandbox work: approval UI, audit log, multi-user/TLS, OS sandbox, policy administration, and productization. None of these exist.
@@ -333,7 +341,7 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 - A new phase must not break the behavior of already released configuration versions; configuration structure changes require a version number and migration logic. Older versions are only migrated in memory; do not silently rewrite user files.
 - At the end of each phase, run typecheck/lint/test/build, update README, related docs, and the roadmap, and distinguish "implemented and verified", "documented but unverified", and "future plans".
 - Do not pretend functionality exists with placeholder tools, empty schemas, or untested configuration fields.
-- v0.4.0 has config v5, local approvals, 27/33 tools, the OpenCode adapter, file-backed task persistence, and Bridge sessions; do not document Command, Artifact, Audit, Event dispatcher, SQLite, task/session disk pruning, Git write, or multiple Agents as implemented. Do not claim native session resume or real ChatGPT invocation is verified.
+- v0.5.0 has config v6, local approvals, 27/33/39 tools, the OpenCode adapter, file-backed task/session/handoff stores, Bridge sessions, and partial Desktop Handoff. Do not document Command, Artifact, Audit, Event dispatcher, SQLite, task/session disk pruning, Git write, or multiple Agents as implemented. Do not claim native session resume, composer draft write, navigation confirmation, real Desktop UI acceptance, or real ChatGPT invocation is verified.
 
 ## 9. Documentation Discipline
 
@@ -362,7 +370,7 @@ If the CLI was changed, additionally use a temporary `AGENT_BRIDGE_HOME` to manu
 - [ ] `bun run build` passes (if runtime code is involved)
 - [ ] No secrets, real credentials, approval ids, internal registry URLs, or user absolute paths introduced
 - [ ] `bun.lock` still uses only the public `registry.npmjs.org`
-- [ ] Documentation matches the actual CLI/configuration/tools (currently 27 default / 33 Agent-enabled tools, configuration v5, version 0.4.0)
+- [ ] Documentation matches the actual CLI/configuration/tools (currently 27 default / 33 Agent-or-Desktop / 39 both, configuration v6, version 0.5.0)
 - [ ] Verification status is not exaggerated; unverified items are clearly marked
 - [ ] Approval/ChangeSet docs state the local plaintext store, best-effort rollback, soft delete/trash, and residual TOCTOU risks
 - [ ] No recursive/destructive delete commands were used, and temporary file cleanup follows section 0

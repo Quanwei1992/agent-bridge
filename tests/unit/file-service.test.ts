@@ -36,7 +36,7 @@ async function makeFixture(
 
   const security: SecurityConfig = { ...createDefaultConfig().security, ...options.security };
   const config: BridgeConfig = parseConfig({
-    version: 5,
+    version: 6,
     workspaces: [
       {
         id: "test",

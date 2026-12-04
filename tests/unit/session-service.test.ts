@@ -135,7 +135,7 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
     { id: "test", path: root, permissions },
     ...(options.additionalWorkspace === true ? [{ id: "other", path: root, permissions }] : []),
   ];
-  const config = parseConfig({ version: 5, workspaces });
+  const config = parseConfig({ version: 6, workspaces });
   const workspaceManager = new WorkspaceManager(config);
 
   const registry = new AgentRegistry();

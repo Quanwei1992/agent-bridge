@@ -20,6 +20,7 @@ const PRESET_PERMISSIONS: Record<WorkspacePreset, WorkspacePermissionsConfig> = 
     agent: { plan: "deny", build: "deny" },
     command: { profiles: "deny", arbitrary: "deny" },
     artifact: { read: "allow", upload: "deny" },
+    desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
   },
   review: {
     filesystem: { read: "allow", write: "deny", copy: "deny", move: "deny", delete: "deny" },
@@ -27,6 +28,7 @@ const PRESET_PERMISSIONS: Record<WorkspacePreset, WorkspacePermissionsConfig> = 
     agent: { plan: "allow", build: "deny" },
     command: { profiles: "deny", arbitrary: "deny" },
     artifact: { read: "allow", upload: "deny" },
+    desktop: { create: "allow", draft: "allow", open: "allow", read: "allow" },
   },
   write: {
     filesystem: { read: "allow", write: "allow", copy: "allow", move: "deny", delete: "deny" },
@@ -34,6 +36,7 @@ const PRESET_PERMISSIONS: Record<WorkspacePreset, WorkspacePermissionsConfig> = 
     agent: { plan: "deny", build: "deny" },
     command: { profiles: "deny", arbitrary: "deny" },
     artifact: { read: "allow", upload: "allow" },
+    desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
   },
   coding: {
     filesystem: {
@@ -47,6 +50,7 @@ const PRESET_PERMISSIONS: Record<WorkspacePreset, WorkspacePermissionsConfig> = 
     agent: { plan: "allow", build: "approval" },
     command: { profiles: "deny", arbitrary: "deny" },
     artifact: { read: "allow", upload: "approval" },
+    desktop: { create: "allow", draft: "allow", open: "allow", read: "allow" },
   },
 };
 
@@ -73,6 +77,7 @@ export function permissionsForPreset(preset: WorkspacePreset): WorkspacePermissi
     agent: { ...permissions.agent },
     command: { ...permissions.command },
     artifact: { ...permissions.artifact },
+    desktop: { ...permissions.desktop },
   };
 }
 
@@ -83,6 +88,7 @@ export function formatWorkspacePermissions(permissions: WorkspacePermissionsConf
   const agent = permissions.agent;
   const command = permissions.command;
   const artifact = permissions.artifact;
+  const desktop = permissions.desktop;
 
   return [
     `filesystem: read=${filesystem.read} write=${filesystem.write} copy=${filesystem.copy} move=${filesystem.move} delete=${filesystem.delete}`,
@@ -90,5 +96,6 @@ export function formatWorkspacePermissions(permissions: WorkspacePermissionsConf
     `agent:      plan=${agent.plan} build=${agent.build}`,
     `command:    profiles=${command.profiles} arbitrary=${command.arbitrary}`,
     `artifact:   read=${artifact.read} upload=${artifact.upload}`,
+    `desktop:    create=${desktop.create} draft=${desktop.draft} open=${desktop.open} read=${desktop.read}`,
   ].join("\n");
 }

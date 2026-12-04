@@ -38,7 +38,7 @@ async function setup(options: {
   tempDirectories.push(root);
 
   const config = parseConfig({
-    version: 5,
+    version: 6,
     workspaces: [
       {
         id: "test",

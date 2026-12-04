@@ -49,6 +49,7 @@ const DEFAULT_WORKSPACE_PERMISSIONS = {
   agent: { plan: "deny", build: "deny" },
   command: { profiles: "deny", arbitrary: "deny" },
   artifact: { read: "allow", upload: "deny" },
+  desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
 };
 
 async function makeHome(): Promise<string> {
@@ -150,10 +151,10 @@ describe("path resolution", () => {
   });
 });
 
-describe("config v5 schema", () => {
+describe("config v6 schema", () => {
   it("applies the documented defaults", () => {
     expect(createDefaultConfig()).toEqual({
-      version: 5,
+      version: 6,
       server: {
         host: "127.0.0.1",
         port: 8765,
@@ -177,6 +178,17 @@ describe("config v5 schema", () => {
           timeoutMs: 600_000,
           maxOutputBytes: 1_048_576,
           maxConcurrent: 1,
+          desktop: {
+            enabled: false,
+            command: "",
+            serverUrl: "",
+            serverPasswordEnv: "",
+            maxHandoffsPerMinute: 5,
+            contentMaxChars: 100_000,
+            allowComposerDraftLink: false,
+            draftLinkMaxChars: 4_000,
+            openTimeoutMs: 5_000,
+          },
         },
       },
       workspaces: [],
@@ -256,7 +268,7 @@ describe("config v5 schema", () => {
   });
 
   it("rejects unknown keys at every level", () => {
-    expect(() => parseConfig({ version: 5, extra: true })).toThrow(/Unrecognized key/);
+    expect(() => parseConfig({ version: 6, extra: true })).toThrow(/Unrecognized key/);
 
     const config = createDefaultConfig();
     expect(() =>
@@ -275,7 +287,7 @@ describe("config v5 schema", () => {
 
   it("rejects missing, unknown and non-object versions", () => {
     expect(() => parseConfig({})).toThrow(/missing "version" field/);
-    expect(() => parseConfig({ version: 6 })).toThrow(/Unsupported .* version: 6/);
+    expect(() => parseConfig({ version: 7 })).toThrow(/Unsupported .* version: 7/);
     expect(() => parseConfig({ version: "5" })).toThrow(/Unsupported .* version: 5/);
     expect(() => parseConfig({ version: null })).toThrow(/Unsupported .* version/);
     for (const input of [null, [], "config", 42]) {
@@ -286,14 +298,14 @@ describe("config v5 schema", () => {
   it("rejects duplicate workspace ids", () => {
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         workspaces: [workspace(), workspace({ path: "C:\\projects\\other" })],
       }),
     ).toThrow(/workspace id "example" is duplicated/);
   });
 
   it("defaults workspace permissions to read allow and all writes denied", () => {
-    const config = parseConfig({ version: 5, workspaces: [workspace()] });
+    const config = parseConfig({ version: 6, workspaces: [workspace()] });
     expect(config.workspaces).toEqual([
       {
         id: "example",
@@ -306,7 +318,7 @@ describe("config v5 schema", () => {
 
   it("accepts explicit workspace names and permissions", () => {
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         workspace({
           name: "Example Project",
@@ -332,20 +344,20 @@ describe("config v5 schema", () => {
 
   it("rejects invalid workspace ids, names and paths", () => {
     for (const id of ["", "Uppercase", "-leading", "with space", "a".repeat(65)]) {
-      expect(() => parseConfig({ version: 5, workspaces: [workspace({ id })] })).toThrow(
+      expect(() => parseConfig({ version: 6, workspaces: [workspace({ id })] })).toThrow(
         ConfigError,
       );
     }
 
-    expect(() => parseConfig({ version: 5, workspaces: [workspace({ name: "" })] })).toThrow(
+    expect(() => parseConfig({ version: 6, workspaces: [workspace({ name: "" })] })).toThrow(
       ConfigError,
     );
     expect(() =>
-      parseConfig({ version: 5, workspaces: [workspace({ name: "n".repeat(101) })] }),
+      parseConfig({ version: 6, workspaces: [workspace({ name: "n".repeat(101) })] }),
     ).toThrow(ConfigError);
 
     for (const path of ["", " ", "p".repeat(4097), "bad\0path"]) {
-      expect(() => parseConfig({ version: 5, workspaces: [workspace({ path })] })).toThrow(
+      expect(() => parseConfig({ version: 6, workspaces: [workspace({ path })] })).toThrow(
         ConfigError,
       );
     }
@@ -354,7 +366,7 @@ describe("config v5 schema", () => {
   it("rejects unsupported permission policies", () => {
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         workspaces: [
           workspace({
             permissions: {
@@ -367,7 +379,7 @@ describe("config v5 schema", () => {
 
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         workspaces: [
           workspace({
             permissions: {
@@ -379,9 +391,9 @@ describe("config v5 schema", () => {
     ).toThrow(ConfigError);
   });
 
-  it("allows approval policies for supported v5 actions", () => {
+  it("allows approval policies for supported v6 actions", () => {
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         workspace({
           permissions: {
@@ -412,7 +424,7 @@ describe("config v5 schema", () => {
   it("rejects approval for direct read permissions", () => {
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         workspaces: [
           workspace({
             permissions: {
@@ -424,7 +436,7 @@ describe("config v5 schema", () => {
     ).toThrow(ConfigError);
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         workspaces: [
           workspace({
             permissions: {
@@ -437,13 +449,13 @@ describe("config v5 schema", () => {
   });
 
   it("always denies command.arbitrary", () => {
-    const config = parseConfig({ version: 5, workspaces: [workspace()] });
+    const config = parseConfig({ version: 6, workspaces: [workspace()] });
     expect(config.workspaces[0]?.permissions.command.arbitrary).toBe("deny");
 
     for (const arbitrary of ["allow", "approval"]) {
       expect(() =>
         parseConfig({
-          version: 5,
+          version: 6,
           workspaces: [
             workspace({
               permissions: {
@@ -501,7 +513,7 @@ describe("config v5 schema", () => {
   it("rejects allowOutsideWorkspace", () => {
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         security: { allowOutsideWorkspace: true },
       }),
     ).toThrow(/allowOutsideWorkspace must be false/);
@@ -509,7 +521,7 @@ describe("config v5 schema", () => {
 
   it("accepts custom blocked paths and rejects unsafe patterns", () => {
     const config = parseConfig({
-      version: 5,
+      version: 6,
       security: { blockedPaths: ["secrets/**", "*.pem"] },
     });
     expect(config.security.blockedPaths).toEqual(["secrets/**", "*.pem"]);
@@ -526,14 +538,14 @@ describe("config v5 schema", () => {
       "bad\0pattern",
       "p".repeat(201),
     ]) {
-      expect(() => parseConfig({ version: 5, security: { blockedPaths: [pattern] } })).toThrow(
+      expect(() => parseConfig({ version: 6, security: { blockedPaths: [pattern] } })).toThrow(
         ConfigError,
       );
     }
 
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         security: { blockedPaths: Array.from({ length: 101 }, (_, index) => `x${index}`) },
       }),
     ).toThrow(/at most 100/);
@@ -541,20 +553,20 @@ describe("config v5 schema", () => {
 
   it("accepts custom ignored directories and rejects paths", () => {
     const config = parseConfig({
-      version: 5,
+      version: 6,
       security: { ignoredDirectories: ["node_modules", "custom-cache"] },
     });
     expect(config.security.ignoredDirectories).toEqual(["node_modules", "custom-cache"]);
 
     for (const directory of ["", "a/b", "a\\b", ".", "..", "bad\0name"]) {
       expect(() =>
-        parseConfig({ version: 5, security: { ignoredDirectories: [directory] } }),
+        parseConfig({ version: 6, security: { ignoredDirectories: [directory] } }),
       ).toThrow(ConfigError);
     }
 
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         security: {
           ignoredDirectories: Array.from({ length: 101 }, (_, index) => `dir${index}`),
         },
@@ -564,7 +576,7 @@ describe("config v5 schema", () => {
 
   it("validates security limits", () => {
     const config = parseConfig({
-      version: 5,
+      version: 6,
       security: {
         maxFileBytes: 1024,
         maxOutputBytes: 1_048_576,
@@ -603,34 +615,34 @@ describe("config v5 schema", () => {
       ["maxContextBytes", 1023],
       ["maxContextBytes", 1_048_577],
     ] as const) {
-      expect(() => parseConfig({ version: 5, security: { [key]: value } })).toThrow(ConfigError);
+      expect(() => parseConfig({ version: 6, security: { [key]: value } })).toThrow(ConfigError);
     }
   });
 
   it("validates approval settings", () => {
     expect(
       parseConfig({
-        version: 5,
+        version: 6,
         approvals: { enabled: false, ttlSeconds: 30 },
       }).approvals,
     ).toEqual({ enabled: false, ttlSeconds: 30 });
 
     expect(
       parseConfig({
-        version: 5,
+        version: 6,
         approvals: { enabled: true, ttlSeconds: 3600 },
       }).approvals,
     ).toEqual({ enabled: true, ttlSeconds: 3600 });
 
     for (const ttlSeconds of [29, 3601, 0, 1.5]) {
-      expect(() => parseConfig({ version: 5, approvals: { enabled: true, ttlSeconds } })).toThrow(
+      expect(() => parseConfig({ version: 6, approvals: { enabled: true, ttlSeconds } })).toThrow(
         ConfigError,
       );
     }
 
     expect(() =>
       parseConfig({
-        version: 5,
+        version: 6,
         approvals: { enabled: true, ttlSeconds: 300, storePath: "C:\\approvals" },
       }),
     ).toThrow(/Unrecognized key/);
@@ -651,7 +663,7 @@ describe("config v1 migration", () => {
       logging: { level: "debug" },
     });
 
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(6);
     expect(migrated.server).toMatchObject({
       host: "localhost",
       port: 9001,
@@ -669,7 +681,7 @@ describe("config v1 migration", () => {
     writeFileSync(path, JSON.stringify({ version: 1, server: { port: 9002 } }, null, 2), "utf8");
 
     const loaded = loadConfigFile({ env: { AGENT_BRIDGE_HOME: home } });
-    expect(loaded.version).toBe(5);
+    expect(loaded.version).toBe(6);
     expect(loaded.server.port).toBe(9002);
 
     const onDisk = JSON.parse(readFileSync(path, "utf8")) as {
@@ -704,7 +716,7 @@ describe("config v2 migration", () => {
       ],
     });
 
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(6);
     expect(migrated.agents.opencode).toMatchObject({ enabled: false, mode: "plan" });
     expect(migrated.workspaces[0]?.permissions).toEqual({
       filesystem: { read: "allow", write: "allow", copy: "deny", move: "deny", delete: "deny" },
@@ -712,6 +724,7 @@ describe("config v2 migration", () => {
       agent: { plan: "deny", build: "deny" },
       command: { profiles: "deny", arbitrary: "deny" },
       artifact: { read: "allow", upload: "deny" },
+      desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
     });
   });
 
@@ -750,7 +763,7 @@ describe("config v3 migration", () => {
       },
     });
 
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(6);
     expect(migrated.tunnel).toMatchObject({
       enabled: true,
       tunnelId: "tunnel-legacy",
@@ -809,13 +822,14 @@ describe("config v4 migration", () => {
       ],
     });
 
-    expect(migrated.version).toBe(5);
+    expect(migrated.version).toBe(6);
     expect(migrated.workspaces[0]?.permissions).toEqual({
       filesystem: { read: "deny", write: "allow", copy: "deny", move: "deny", delete: "deny" },
       git: { read: "deny", stage: "deny", commit: "deny" },
       agent: { plan: "deny", build: "deny" },
       command: { profiles: "deny", arbitrary: "deny" },
       artifact: { read: "allow", upload: "deny" },
+      desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
     });
     expect(migrated.security).toEqual(DEFAULT_SECURITY);
     expect(migrated.approvals).toEqual({ enabled: true, ttlSeconds: 300 });
@@ -965,7 +979,7 @@ describe("environment overrides", () => {
   });
 
   it("preserves workspaces and security", () => {
-    const config = parseConfig({ version: 5, workspaces: [workspace()] });
+    const config = parseConfig({ version: 6, workspaces: [workspace()] });
     const overridden = applyEnvOverrides(config, { AGENT_BRIDGE_PORT: "9003" });
     expect(overridden.workspaces).toEqual(config.workspaces);
     expect(overridden.security).toEqual(config.security);
@@ -1010,11 +1024,11 @@ describe("config lifecycle", () => {
     const home = await makeHome();
     const created = initConfig({ env: { AGENT_BRIDGE_HOME: home } });
     expect(created.path).toBe(join(home, "config.json"));
-    expect(created.config.version).toBe(5);
+    expect(created.config.version).toBe(6);
     expect(created.config).toEqual(createDefaultConfig());
 
     const raw = JSON.parse(readFileSync(created.path, "utf8")) as { version: number };
-    expect(raw.version).toBe(5);
+    expect(raw.version).toBe(6);
 
     const loaded = loadConfig({
       env: { AGENT_BRIDGE_HOME: home, AGENT_BRIDGE_PORT: "9100" },
@@ -1041,7 +1055,7 @@ describe("config lifecycle", () => {
 
     initConfig({ env: { AGENT_BRIDGE_HOME: home } }, { force: true });
     expect(loadConfig({ env: { AGENT_BRIDGE_HOME: home } })).toEqual(createDefaultConfig());
-    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(5);
+    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(6);
   });
 
   it("rejects malformed JSON", async () => {
@@ -1068,7 +1082,7 @@ describe("config lifecycle", () => {
   it("saves and reloads a v5 config with a workspace", async () => {
     const home = await makeHome();
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         workspace({
           id: "saved-project",
@@ -1086,7 +1100,7 @@ describe("config lifecycle", () => {
     const path = saveConfig(config, { env: { AGENT_BRIDGE_HOME: home } });
     expect(path).toBe(join(home, "config.json"));
     expect(readFileSync(path, "utf8").endsWith("\n")).toBe(true);
-    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(5);
+    expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(6);
     expect(loadConfigFile({ env: { AGENT_BRIDGE_HOME: home } })).toEqual(config);
     expect(readdirSync(home).filter((name) => name.includes(".tmp"))).toEqual([]);
 
@@ -1125,7 +1139,7 @@ describe("config lifecycle", () => {
       env: { AGENT_BRIDGE_HOME: home },
     });
     const written = JSON.parse(readFileSync(path, "utf8")) as { version: number };
-    expect(written.version).toBe(5);
+    expect(written.version).toBe(6);
   });
 
   it("keeps the package version in sync with the shared constant", () => {
@@ -1133,5 +1147,103 @@ describe("config lifecycle", () => {
       readFileSync(new URL("../../package.json", import.meta.url), "utf8"),
     ) as { version: string };
     expect(packageJson.version).toBe(VERSION);
+  });
+});
+
+describe("config v5 to v6 migration", () => {
+  it("migrates v5 workspaces with Desktop Handoff denied by default", () => {
+    const migrated = parseConfig({
+      version: 5,
+      workspaces: [
+        {
+          id: "legacy",
+          path: "C:\\projects\\legacy",
+          permissions: {
+            filesystem: { read: "allow", write: "deny" },
+            git: { read: "allow" },
+            agent: { plan: "allow", build: "deny" },
+          },
+        },
+      ],
+    });
+
+    expect(migrated.version).toBe(6);
+    expect(migrated.agents.opencode.desktop).toEqual({
+      enabled: false,
+      command: "",
+      serverUrl: "",
+      serverPasswordEnv: "",
+      maxHandoffsPerMinute: 5,
+      contentMaxChars: 100_000,
+      allowComposerDraftLink: false,
+      draftLinkMaxChars: 4_000,
+      openTimeoutMs: 5_000,
+    });
+    expect(migrated.workspaces[0]?.permissions.desktop).toEqual({
+      create: "deny",
+      draft: "deny",
+      open: "deny",
+      read: "deny",
+    });
+  });
+
+  it("does not accept v6 desktop fields in a v5 file", () => {
+    expect(() =>
+      parseConfig({
+        version: 5,
+        agents: { opencode: { desktop: { enabled: true } } },
+      }),
+    ).toThrow(/Unrecognized key/);
+    expect(() =>
+      parseConfig({
+        version: 5,
+        workspaces: [
+          {
+            id: "legacy",
+            path: "C:\\projects\\legacy",
+            permissions: {
+              filesystem: { read: "allow" },
+              git: { read: "allow" },
+              agent: { plan: "deny" },
+              desktop: { create: "allow" },
+            },
+          },
+        ],
+      }),
+    ).toThrow(/Unrecognized key/);
+  });
+
+  it("validates the Desktop server URL and password env name", () => {
+    const base = createDefaultConfig();
+    expect(() =>
+      parseConfig({
+        ...base,
+        agents: {
+          opencode: {
+            ...base.agents.opencode,
+            desktop: {
+              ...base.agents.opencode.desktop,
+              enabled: true,
+              serverUrl: "http://192.168.1.10:28894",
+            },
+          },
+        },
+      }),
+    ).toThrow(/loopback/);
+    expect(() =>
+      parseConfig({
+        ...base,
+        agents: {
+          opencode: {
+            ...base.agents.opencode,
+            desktop: {
+              ...base.agents.opencode.desktop,
+              enabled: true,
+              serverPasswordEnv: "not a valid env name",
+            },
+          },
+        },
+      }),
+    ).toThrow(/environment variable/);
   });
 });

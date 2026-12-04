@@ -89,6 +89,56 @@ describe("HealthService", () => {
     ]);
   });
 
+  it("reports Desktop Handoff as disabled when it is not enabled", () => {
+    const snapshot = new HealthService({ config: createDefaultConfig() }).snapshot();
+    expect(snapshot.desktopHandoff).toMatchObject({
+      configured: false,
+      available: false,
+      errorCode: "DESKTOP_DISABLED",
+    });
+    expect(snapshot.capabilities).not.toContain("desktop.handoff");
+  });
+
+  it("advertises Desktop Handoff capabilities and includes the probe snapshot", () => {
+    const config = createDefaultConfig();
+    const enabled = {
+      ...config,
+      agents: {
+        opencode: {
+          ...config.agents.opencode,
+          desktop: { ...config.agents.opencode.desktop, enabled: true },
+        },
+      },
+    };
+    const probe = {
+      configured: true,
+      available: true,
+      serverConnected: true,
+      version: "2.4.4",
+      stale: false,
+      capabilities: {
+        nativeSessionCreate: "supported" as const,
+        nativeSessionRead: "supported" as const,
+        queuedInput: "supported" as const,
+        composerDraftExistingSession: "unsupported" as const,
+        composerDraftNewSession: "partial" as const,
+        desktopOpen: "partial" as const,
+        desktopOpenConfirmed: "unsupported" as const,
+      },
+      warnings: [],
+      checkedAt: "2026-12-04T00:00:00.000Z",
+    };
+    const snapshot = new HealthService({
+      config: enabled,
+      desktopHandoffStatus: () => probe,
+    }).snapshot();
+
+    expect(snapshot.capabilities).toContain("desktop.handoff");
+    expect(snapshot.desktopHandoff).toEqual(probe);
+    expect(JSON.stringify(snapshot.desktopHandoff)).not.toContain("password");
+    expect(JSON.stringify(snapshot.desktopHandoff)).not.toContain("service.json");
+  });
+
   it("honors a custom version", () => {
     const service = new HealthService({
       config: createDefaultConfig(),

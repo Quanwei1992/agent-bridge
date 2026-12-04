@@ -322,7 +322,7 @@ beforeAll(async () => {
   await writeFile(join(repoRoot, "untracked.txt"), "new\n", "utf8");
 
   const parsedConfig = parseConfig({
-    version: 5,
+    version: 6,
     workspaces: [
       {
         id: "writable",

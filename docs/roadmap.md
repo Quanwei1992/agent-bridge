@@ -1,8 +1,8 @@
 # Roadmap
 
-This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.4.0** implements the Phase 1 foundation plus the **first Phase 2 slice**: file-backed task persistence and Bridge-managed sessions. Phase 2 Command/process work, Phase 3 artifacts, and Phase 4 governance are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
+This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.5.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, and a **partial Desktop Handoff** slice. Phase 2 Command/process work, Phase 3 artifacts, and Phase 4 governance are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
 
-**Current status (v0.4.0):** configuration **v5** (no new fields), **27 MCP tools by default / 33 with the OpenCode Agent enabled**, file-backed task/session stores under `<dataDir>`, no SQLite.
+**Current status (v0.5.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
 
 ## 1. Phase 1 v0.3.0: Foundation, ChangeSets, Context, Approvals (Complete)
 
@@ -120,6 +120,24 @@ Verification date: 2026-12-03. Environment: Windows, Node 22.19.0, Bun 1.3.10.
 - Task/session ids are bearer handles without user/client binding.
 - Native OpenCode `--session` continuation needs a real-process verification before it is documented as working.
 - The 27/33-tool schema exceeds the earlier 35 KB target; further gating is pending.
+
+## 2.5 Desktop Handoff v0.5.0 (Partial, Implemented)
+
+Implemented locally and covered by unit/integration tests with a fake OpenCode HTTP server and fake gateway:
+
+- official Desktop service discovery and Basic auth;
+- native session create/read;
+- non-inference inbox queue (`resume:false`, `delivery:"queue"`);
+- open request via `opencode://session/<id>` with `desktopOpened` always unconfirmed;
+- bounded native result reads, inbox counts, file fallback, idempotency, permissions/approvals;
+- config v6 `agents.opencode.desktop` and workspace `desktop` permissions.
+
+Not implemented and **not** claimed:
+
+- writing an existing native session's composer draft;
+- confirming Desktop navigation;
+- real Desktop 2.4.4 UI acceptance;
+- upstream/plugin support for the two gaps.
 
 ## 3. Phase 2 Remaining: Command and Process Work (Next)
 

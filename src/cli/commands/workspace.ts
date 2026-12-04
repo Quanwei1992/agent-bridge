@@ -26,6 +26,7 @@ export interface AddWorkspaceOptions {
   readonly name?: string;
   readonly write?: boolean;
   readonly agent?: boolean;
+  readonly desktopHandoff?: boolean;
   readonly preset?: WorkspacePreset;
 }
 
@@ -178,14 +179,21 @@ export function addWorkspaceToConfig(
     }
   }
 
-  if (options.preset !== undefined && (options.write === true || options.agent === true)) {
-    throw new BridgeError("--preset cannot be combined with --write or --agent.", {
-      code: "INVALID_ARGUMENT",
-    });
+  if (
+    options.preset !== undefined &&
+    (options.write === true || options.agent === true || options.desktopHandoff === true)
+  ) {
+    throw new BridgeError(
+      "--preset cannot be combined with --write, --agent or --desktop-handoff.",
+      {
+        code: "INVALID_ARGUMENT",
+      },
+    );
   }
 
   const canWrite = options.write === true;
   const canPlan = options.agent === true;
+  const canDesktop = options.desktopHandoff === true;
   const permissions: WorkspacePermissionsConfig =
     options.preset === undefined
       ? {
@@ -200,6 +208,12 @@ export function addWorkspaceToConfig(
           agent: { plan: canPlan ? "allow" : "deny", build: "deny" },
           command: { profiles: "deny", arbitrary: "deny" },
           artifact: { read: "allow", upload: "deny" },
+          desktop: {
+            create: canDesktop ? "allow" : "deny",
+            draft: canDesktop ? "allow" : "deny",
+            open: canDesktop ? "allow" : "deny",
+            read: canDesktop ? "allow" : "deny",
+          },
         }
       : permissionsForPreset(options.preset);
 
@@ -270,6 +284,7 @@ function createAddCommand(): Command {
       "allow filesystem writes and copies (move/delete stay denied; default: deny)",
     )
     .option("--agent", "allow agent plan mode (build stays denied; default: deny)")
+    .option("--desktop-handoff", "allow Desktop Handoff create/draft/open/read (default: deny)")
     .action(
       (inputPath: string, options: Omit<AddWorkspaceOptions, "preset"> & { preset?: string }) => {
         const context = { env: process.env };
@@ -322,15 +337,42 @@ function createListCommand(): Command {
   });
 }
 
+export function grantDesktopHandoff(config: BridgeConfig, id: string): BridgeConfig {
+  const trimmed = id.trim();
+  if (!config.workspaces.some((workspace) => workspace.id === trimmed)) {
+    throw new BridgeError(`Workspace "${trimmed}" is not registered.`, {
+      code: "WORKSPACE_NOT_FOUND",
+    });
+  }
+
+  return parseConfig({
+    ...config,
+    workspaces: config.workspaces.map((workspace) =>
+      workspace.id === trimmed
+        ? {
+            ...workspace,
+            permissions: {
+              ...workspace.permissions,
+              desktop: { create: "allow", draft: "allow", open: "allow", read: "allow" },
+            },
+          }
+        : workspace,
+    ),
+  });
+}
+
 function createSetCommand(): Command {
   return new Command("set")
     .description("Change a workspace permission preset")
     .argument("<id>", "workspace id")
     .requiredOption("--preset <preset>", "permission preset: readonly, review, write, coding")
-    .action((id: string, options: { preset: string }) => {
+    .option("--desktop-handoff", "also allow Desktop Handoff create/draft/open/read")
+    .action((id: string, options: { preset: string; desktopHandoff?: boolean }) => {
       const context = { env: process.env };
       const current = loadConfigFile(context);
-      const next = setWorkspacePreset(current, id, parseWorkspacePreset(options.preset));
+      const presetConfig = setWorkspacePreset(current, id, parseWorkspacePreset(options.preset));
+      const next =
+        options.desktopHandoff === true ? grantDesktopHandoff(presetConfig, id) : presetConfig;
       const configFile = saveConfig(next, context);
       const workspace = next.workspaces.find((candidate) => candidate.id === id.trim());
       if (workspace === undefined) {

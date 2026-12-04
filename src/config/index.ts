@@ -80,7 +80,7 @@ export interface LoadConfigOptions {
 
 /**
  * Reads and parses the config file without applying environment overrides or
- * writing anything back. Versions 1-4 are migrated to version 5 in memory.
+ * writing anything back. Versions 1-5 are migrated to version 6 in memory.
  */
 export function loadConfigFile(context: ConfigContext = {}): BridgeConfig {
   const path = configPath(context);
@@ -161,7 +161,7 @@ export function initConfig(
 }
 
 /**
- * Validates and writes a version 5 config atomically: a temporary file in the
+ * Validates and writes a version 6 config atomically: a temporary file in the
  * config directory is renamed over the target. Windows `rename` replaces an
  * existing file, and the temporary file is created with owner-only permissions
  * as a best effort. Returns the config path.
@@ -234,10 +234,12 @@ export type {
   ApprovalConfig,
   BridgeConfig,
   OpenCodeAgentConfig,
+  OpenCodeDesktopConfig,
   PermissionPolicy,
   SecurityConfig,
   WorkspaceConfig,
   WorkspacePermissionsConfig,
+  WorkspacePermissionsV5,
 } from "./schema.js";
 export {
   createDefaultApprovalsConfig,

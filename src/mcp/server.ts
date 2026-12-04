@@ -3,6 +3,7 @@ import { APP_NAME, VERSION } from "../shared/version.js";
 import type { BridgeServices } from "./services.js";
 import { registerAgentTools } from "./tools/agents.js";
 import { registerBridgeHealthTool } from "./tools/bridge-health.js";
+import { registerDesktopHandoffTools } from "./tools/desktop-handoff.js";
 import { registerFileTools } from "./tools/filesystem.js";
 import { registerGitTools } from "./tools/git.js";
 import { registerSessionTools } from "./tools/sessions.js";
@@ -31,6 +32,7 @@ export function createBridgeMcpServer(services: BridgeServices): McpServer {
   registerAgentTools(server, services);
   registerTaskTools(server, services);
   registerSessionTools(server, services);
+  registerDesktopHandoffTools(server, services);
   return server;
 }
 

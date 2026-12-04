@@ -1,6 +1,6 @@
-# OpenCode Agent Adapter (v0.4.0)
+# OpenCode Agent Adapter (v0.5.0)
 
-This document describes the OpenCode integration in Agent Bridge 0.4.0. Implementation status: **implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. Real OpenCode native `--session` resume and online Tunnel/ChatGPT are unverified.**
+This document describes the OpenCode integration in Agent Bridge 0.5.0. The CLI Agent adapter remains implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. v0.5.0 adds **partial Desktop Handoff** over the running OpenCode Desktop service. Real OpenCode native `--session` resume, real Desktop UI handoff acceptance, and online Tunnel/ChatGPT are unverified.
 
 ## 1. Prerequisites
 
@@ -11,7 +11,7 @@ This document describes the OpenCode integration in Agent Bridge 0.4.0. Implemen
 
 Do not point `agents.opencode.command` at an npm-generated `.cmd` shim. Bridge launches processes with `shell: false`, and Windows cannot execute `.cmd` directly; point it at the real `.exe` or a Unix binary.
 
-## 2. Configuration (v5)
+## 2. Configuration (v6)
 
 ```json
 {
@@ -49,7 +49,7 @@ Do not point `agents.opencode.command` at an npm-generated `.cmd` shim. Bridge l
 }
 ```
 
-Configuration remains **v5**; v0.4.0 adds no fields. For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
+Configuration is **v6**; v0.5.0 adds `agents.opencode.desktop` and the workspace `desktop` permission group. For field descriptions, see the `agents` section of [`configuration.md`](configuration.md). Recommended setup is via `agent-bridge setup` or `workspace add --preset review|coding`:
 
 - `review` grants `agent.plan=allow`, `agent.build=deny`.
 - `coding` grants `agent.plan=allow`, `agent.build=approval`.
@@ -181,11 +181,33 @@ Verification date: 2026-12-03. Environment: Windows, Node 22.19.0, `opencode-cli
 | Session create/prompt/messages/close | ✅ Integration tests with a fake process cover creation, prompt/task, messages, busy rejection, close, and restart persistence |
 | Session native id privacy | ✅ Tests assert `ses_` never appears in summaries/info/messages |
 | Native `--session` argument selection | ✅ Unit tests assert `--session` for managed tasks and `--archived` for one-off tasks |
+| Real Desktop 2.4.4 discovery/probe | ✅ Real local probe: available, `queuedInput: supported`, composer draft/navigation confirmation unsupported |
+| Real Desktop native create/queue/read API | ✅ Temporary native sessions were created, queued with `resume:false`, inspected, and deleted; no model inference |
+| Real Desktop UI handoff / navigation confirmation | ❌ Not executed; source-verified deep link only |
 | Real OpenCode native session resume | ❌ Unverified; no real resumable `--session` run was executed |
 | Real OpenCode build task through the current approval flow | ❌ Not repeated; only the fake-process approval path is verified |
 | Online Tunnel/ChatGPT | ❌ Unverified |
 
 Do not describe the approval integration test as a real OpenCode build verification. Do not describe `--session` argument selection as verified native resume.
+
+## 8.1 Desktop Handoff (Partial)
+
+Desktop Handoff is separate from the CLI adapter. It discovers the running OpenCode Desktop background service through `%USERPROFILE%\.local\state\opencode\service.json` (or `XDG_STATE_HOME/opencode/service.json`), uses HTTP Basic auth, and never starts an isolated `opencode serve` instance.
+
+Supported on Desktop 2.4.4:
+
+- `POST /api/session` to create a native session with a title; no model inference.
+- `POST /api/session/{id}/prompt` with `resume:false` and `delivery:"queue"` to place content in the session inbox; no model inference.
+- `GET /api/session/{id}`, `/message`, `/inbox` for bounded status/results.
+- `opencode://session/<id>` to request navigation.
+
+Not supported / not public:
+
+- Writing an existing native session's composer draft. `drafts.sqlite` is internal and must not be modified.
+- Confirming that Desktop actually displayed the session. `desktopOpened` remains false/unconfirmed.
+- `opencode://new-session?prompt=...` is a **new draft tab**, not a native session; it is opt-in and puts content in a URL.
+
+Default strategy is `native_queue`. The content is visible in Desktop's queue, can be sent/removed/reordered, but cannot be edited in place. The experimental `desktop_draft` strategy is disabled by default. Full compliance requires an upstream/plugin API.
 
 ## 9. Limitations and Troubleshooting
 

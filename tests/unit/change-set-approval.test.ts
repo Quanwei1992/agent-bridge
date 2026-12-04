@@ -25,7 +25,7 @@ describe("ChangeSet write approval", () => {
     const dataDir = join(root, "data");
 
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         {
           id: "approval",

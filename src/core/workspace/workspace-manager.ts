@@ -32,6 +32,12 @@ function clonePermissions(permissions: WorkspacePermissions): WorkspacePermissio
     agent: { plan: permissions.agent.plan, build: permissions.agent.build },
     command: { profiles: permissions.command.profiles, arbitrary: permissions.command.arbitrary },
     artifact: { read: permissions.artifact.read, upload: permissions.artifact.upload },
+    desktop: {
+      create: permissions.desktop.create,
+      draft: permissions.desktop.draft,
+      open: permissions.desktop.open,
+      read: permissions.desktop.read,
+    },
   };
 }
 

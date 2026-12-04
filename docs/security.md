@@ -1,12 +1,12 @@
-# Security Model (v0.4.0)
+# Security Model (v0.5.0)
 
-Agent Bridge v0.4.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, and can run a local OpenCode Agent. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, and durable task/session files, but **the Agent is still a local execution surface without an OS sandbox**.
+Agent Bridge v0.5.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, can run a local OpenCode Agent, and can hand off native sessions to the running OpenCode Desktop. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, durable task/session files, and non-inference Desktop queue/draft handoff, but **the Agent and Desktop remain local execution surfaces without an OS sandbox**.
 
 This is not a production-grade security design and does not constitute a "completely secure" claim. Path validation is not an operating-system sandbox; TOCTOU remains; there is no TLS, multi-user isolation, audit log, approval UI, or OS sandbox. OpenCode runs with the current user's permissions, and `build` mode can execute file and shell tools.
 
 ## 1. Assets and Trust Boundaries
 
-| Asset | v0.4.0 status | Description |
+| Asset | v0.5.0 status | Description |
 | --- | --- | --- |
 | Workspace files | Readable; writable/movable/deletable with separate policies | Core asset; contains source code, configuration, and potentially sensitive content |
 | Workspace directory structure | Enumerable | `workspace_tree` / `file_find` / `file_search` |
@@ -71,7 +71,7 @@ Trust assumptions:
 | Tunnel/provider data exposure | Prompts, context, file contents, diffs, ChangeSet plans, task logs/results, output pass through Tunnel/provider | Data passes through OpenAI or the model provider | Documentation clearly states the data path; Tunnel uses HTTPS; the local token only protects the local segment | OpenAI/provider can see the payload; no end-to-end confidentiality |
 | Supply chain | npm dependencies/Git binary/tunnel-client are replaced | Arbitrary code execution/credential theft | Pin dependencies; `bun.lock` uses the public registry; `tunnel install` downloads from the official GitHub release and verifies SHA-256; binaries are not committed | Only `SHA256SUMS.txt` is verified, not Sigstore/signatures; the OpenCode binary source must be verified by the user |
 
-## 3. Permission Model (v5)
+## 3. Permission Model (v6)
 
 Write/copy/move/delete, Git stage/commit, Agent plan/build, `command.profiles`, and `artifact.upload` support `allow`, `deny`, and `approval`. Read fields (`filesystem.read`, `git.read`, `artifact.read`) are **allow/deny only**; there is no read-approval flow. `command.arbitrary` must always be `deny`:
 
@@ -112,7 +112,7 @@ Write/copy/move/delete, Git stage/commit, Agent plan/build, `command.profiles`, 
 - Filesystem roots (`C:\`, `/`) cannot be registered as workspaces.
 - `WorkspaceManager.require()` re-runs `realpath` on the configured path before every tool operation, compares it with the canonical root captured at construction (case-insensitive on Windows), and confirms it is still a directory; a mismatch returns `WORKSPACE_CHANGED`.
 - `workspace_status` reports an unavailable/moved root as `available: false` with a short reason instead of using it.
-- MCP summaries return only id, name, `rootLabel` (basename), and v5 permissions; no absolute paths. `workspace_context` may include the same safe summary on its first page.
+- MCP summaries return only id, name, `rootLabel` (basename), and v6 permissions (including `desktop`); no absolute paths. `workspace_context` may include the same safe summary on its first page.
 - The local CLI `workspace list` prints paths; this is local-user-visible information and does not enter MCP.
 - `workspace remove` removes only the registration, not files, approvals, journals, or trash.
 
@@ -375,7 +375,7 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
 ## 13. Capabilities That Still Need Work
 
-v0.4.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task persistence with logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, and basic environment scrubbing. Still needed:
+v0.5.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task/session/handoff persistence, task logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, basic environment scrubbing, and partial Desktop Handoff. Still needed:
 
 - **Task/session retention**: an explicit disk pruning/retention policy, quotas, secure deletion, and operational guidance. No SQLite is required by the current design; a database remains unimplemented.
 - **Task event stream**: progress/event interfaces beyond polling/log pagination; recoverable queries after client disconnection.
@@ -387,6 +387,17 @@ v0.4.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet jo
 - **Auditing**: record who requested what and when, without logging tokens/runtime keys/full sensitive content. Current task logs are not an audit log.
 - **Isolation enhancements**: evaluate OS sandbox, low-privilege account, file-handle-level open, hard-link/reparse-point checks, and TOCTOU mitigations.
 - **Rate limiting/resource quotas**: local rate limiting and per-workspace quotas; currently only Agent concurrency and in-memory task limits exist, with no task/session disk quota.
+
+## 13.1 Desktop Handoff Threat Notes
+
+- Bridge reads the OpenCode Desktop service password from the official local state file. It is a bearer secret; do not log it, return it from MCP, or put it in shared documents. Windows file permissions are not a strong boundary against the same user.
+- Native `ses_...` ids are bearer handles. Do not put them in URLs or shared documents.
+- The native queue is **not** an isolated draft. `resume:false` prevents inference at handoff time, but the queued item is delivered the next time the session runs; a user who starts a different prompt may also deliver it. The UI should be used to remove unwanted queue items.
+- The experimental `new-session` deep link with full prompt content can be retained by Desktop/OS logging and process arguments; it is disabled by default. Do not claim it is a native session draft.
+- `agent_native_session_info` returns bounded assistant text and tool names only; tool arguments/output, user prompts, and absolute paths are omitted. Model output is still untrusted/sensitive.
+- File fallback writes plaintext Markdown under `.agent-bridge/handoffs`; it is not encrypted or securely erased and may pollute Git. It requires `filesystem.write=allow` and `desktop.draft` permission.
+- Do not modify `drafts.sqlite`, `opencode.db`, or other internal OpenCode files; do not simulate keyboard/mouse input; do not start an isolated server and call it the current Desktop.
+- Navigation is a request, not a confirmed success. `desktopOpened` must remain false without a public acknowledgement.
 
 ## 14. Operations and Incident Response
 

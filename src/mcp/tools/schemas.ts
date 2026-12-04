@@ -65,6 +65,15 @@ export const workspacePermissionsOutputSchema = z
         upload: permissionPolicySchema,
       })
       .strict(),
+    desktop: z
+      .object({
+        create: permissionPolicySchema,
+        draft: permissionPolicySchema,
+        open: permissionPolicySchema,
+        read: permissionPolicySchema,
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

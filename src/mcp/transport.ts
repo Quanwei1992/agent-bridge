@@ -51,6 +51,7 @@ function createServices(
 ): BridgeServices {
   return createBridgeServices(config, logger, undefined, {
     dataDir: dataDir ?? resolveConfigHome({ env }),
+    env,
   });
 }
 
@@ -200,6 +201,12 @@ export async function startBridgeServer(
     await services.sessionService?.initialize();
   } catch (error) {
     logger.warn("task/session recovery failed", { error: errorKind(error) });
+  }
+
+  try {
+    await services.desktopHandoffService?.initialize();
+  } catch (error) {
+    logger.warn("desktop handoff initialization failed", { error: errorKind(error) });
   }
 
   const mcpHandler = createBridgeMcpHandler(services);

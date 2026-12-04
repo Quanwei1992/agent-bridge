@@ -60,7 +60,7 @@ function createHarness(options: HarnessOptions): {
   adapter: MockAdapter;
 } {
   const config = parseConfig({
-    version: 5,
+    version: 6,
     workspaces: [
       {
         id: "test",

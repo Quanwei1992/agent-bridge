@@ -13,6 +13,9 @@ import {
   serviceUrls,
 } from "../../config/index.js";
 import { WorkspaceManager } from "../../core/workspace/index.js";
+import { OpenCodeServerClient } from "../../desktop/client.js";
+import { discoverOpenCodeService } from "../../desktop/discovery.js";
+import { detectDesktopCommand } from "../../desktop/launcher.js";
 import { probeCommand } from "../../services/process/probe.js";
 import { ConfigError, errorMessage } from "../../shared/errors.js";
 import { detectTunnelClient } from "../../tunnel/detect.js";
@@ -338,6 +341,54 @@ export async function agentCheck(config: BridgeConfig): Promise<DoctorCheck> {
   return { status: "PASS", name: "agents", detail };
 }
 
+export async function desktopCheck(
+  config: BridgeConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<DoctorCheck> {
+  const desktop = config.agents.opencode.desktop;
+  if (!desktop.enabled) {
+    return {
+      status: "INFO",
+      name: "desktop",
+      detail: "Desktop Handoff disabled (agents.opencode.desktop.enabled=false)",
+    };
+  }
+
+  const detection = detectDesktopCommand({ command: desktop.command, env });
+  if (detection.command === undefined) {
+    return {
+      status: "WARN",
+      name: "desktop",
+      detail: "OpenCode Desktop executable not found; set agents.opencode.desktop.command",
+    };
+  }
+
+  const probe = await new OpenCodeServerClient({
+    discover: () =>
+      discoverOpenCodeService({
+        env,
+        ...(desktop.serverUrl.length === 0 ? {} : { explicitUrl: desktop.serverUrl }),
+        ...(desktop.serverPasswordEnv.length === 0
+          ? {}
+          : { passwordEnv: desktop.serverPasswordEnv }),
+      }),
+  }).probe();
+
+  if (!probe.available) {
+    return {
+      status: "WARN",
+      name: "desktop",
+      detail: `OpenCode Desktop service unavailable (${probe.errorCode ?? "unknown"})`,
+    };
+  }
+
+  return {
+    status: "PASS",
+    name: "desktop",
+    detail: `OpenCode Desktop ${probe.version ?? "unknown"}; composer draft=${probe.capabilities.composerDraftExistingSession}; navigation confirmation=${probe.capabilities.desktopOpenConfirmed}`,
+  };
+}
+
 async function safeCheck(
   name: string,
   check: () => DoctorCheck | Promise<DoctorCheck>,
@@ -363,6 +414,7 @@ async function runDoctor(env: NodeJS.ProcessEnv): Promise<DoctorCheck[]> {
     await safeCheck("tunnel-key", () => tunnelKeyCheck(config)),
     await safeCheck("git", gitCheck),
     await safeCheck("agents", () => agentCheck(config)),
+    await safeCheck("desktop", () => desktopCheck(config, env)),
     {
       status: "INFO",
       name: "database",

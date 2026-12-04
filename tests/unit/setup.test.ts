@@ -46,7 +46,7 @@ describe("applySetup", () => {
       },
     });
 
-    expect(next.version).toBe(5);
+    expect(next.version).toBe(6);
     expect(next.tunnel).toMatchObject({
       enabled: true,
       tunnelId: "tunnel-1",
@@ -96,7 +96,7 @@ describe("runSetup non-interactive", () => {
       fakeInstaller,
     );
 
-    expect(config.version).toBe(5);
+    expect(config.version).toBe(6);
     expect(config.tunnel).toMatchObject({
       enabled: true,
       tunnelId: "tunnel-local",
@@ -168,7 +168,7 @@ describe("runSetup non-interactive", () => {
 
     const { loadConfigFile } = await import("../../src/config/index.js");
     const loaded = loadConfigFile({ env: { AGENT_BRIDGE_HOME: home } });
-    expect(loaded.version).toBe(5);
+    expect(loaded.version).toBe(6);
     expect(loaded.workspaces).toHaveLength(1);
     expect(loaded.workspaces[0]?.permissions.agent).toEqual({
       plan: "allow",

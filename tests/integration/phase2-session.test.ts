@@ -119,7 +119,7 @@ beforeAll(async () => {
   await writeFile(join(workspaceRoot, "run"), FAKE_RUN, "utf8");
 
   const parsed = parseConfig({
-    version: 5,
+    version: 6,
     agents: {
       opencode: {
         enabled: true,

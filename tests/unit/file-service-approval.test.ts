@@ -24,7 +24,7 @@ describe("FileService direct write approvals", () => {
     await mkdir(join(root, "data"));
 
     const config = parseConfig({
-      version: 5,
+      version: 6,
       workspaces: [
         {
           id: "approval",

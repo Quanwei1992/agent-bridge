@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import type { HealthService } from "../../core/health.js";
 import { APP_NAME, LEGACY_PROTOCOL_MODE, MODERN_PROTOCOL_VERSION } from "../../shared/version.js";
+import { desktopProbeOutputSchema } from "./desktop-schemas.js";
 
 export const BRIDGE_HEALTH_TOOL_NAME = "bridge_health";
 
@@ -46,6 +47,7 @@ export const bridgeHealthOutputSchema = z
       })
       .strict(),
     capabilities: z.array(z.string().min(1)).min(1),
+    desktopHandoff: desktopProbeOutputSchema.optional(),
   })
   .strict();
 

@@ -1,8 +1,8 @@
-# Configuration (v0.4.0 / v5)
+# Configuration (v0.5.0 / v6)
 
-The current configuration is a strictly validated JSON file with `version: 5`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. **v0.4.0 does not change the configuration version or add new fields.** Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
+The current configuration is a strictly validated JSON file with `version: 6`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. v6 adds `agents.opencode.desktop` and a workspace `desktop` permission group. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
-`version: 1` / `2` / `3` / `4` files can still be loaded: the loader migrates them to v5 **in memory**, but a plain read does not rewrite the file on disk. `init`, `setup`, the first-run `start` wizard, and `workspace add/remove` write v5 when saving.
+`version: 1` / `2` / `3` / `4` / `5` files can still be loaded: the loader migrates them to v6 **in memory**, but a plain read does not rewrite the file on disk. `init`, `setup`, the first-run `start` wizard, and `workspace add/remove` write v6 when saving. v5 migration disables Desktop Handoff and denies all `desktop` permissions.
 
 **Local convenience mode**: `tunnel.runtimeKey` is stored directly in plaintext in `config.json`, suitable for single-user local use. Do not commit or share this file; Bridge logs, health output, and MCP responses do not contain the key.
 
@@ -47,6 +47,7 @@ Tasks and sessions are **not configuration fields**. They are durable local data
     events.ndjson                  # ordered lifecycle/text/tool events
     result.json                    # terminal result
   sessions/<sessionId>.json        # public ags_ id, internal ses_ id, title, mode, status
+  handoffs/<handoffId>.json        # Desktop Handoff metadata; no prompt text
 ```
 
 - Task metadata/results are written atomically; events are append-only NDJSON. Task directories are never pruned automatically.
@@ -55,15 +56,15 @@ Tasks and sessions are **not configuration fields**. They are durable local data
 - Task statuses are `queued`, `running`, `awaiting_approval`, `cancelling`, `succeeded`, `failed`, `cancelled`, `timed_out`, and `interrupted`. Session statuses are `active`, `running`, `closed`, and `recovery_failed`.
 - Neither store is encrypted, and neither is a database. Same-user processes can read the files.
 - No `tasks` or `sessions` configuration section exists; storage location follows `AGENT_BRIDGE_HOME`. There is no SQLite.
-- With the Agent disabled, the MCP surface is 27 tools; enabling it adds six session tools for 33.
+- With the Agent and Desktop Handoff disabled, the MCP surface is 27 tools; enabling the Agent or Desktop Handoff adds six tools (33); enabling both adds 12 (39).
 
 ## 2. Complete Configuration Example
 
-`bun src/index.ts init` generates a default v5 configuration. A simpler approach is usually to run `bun src/index.ts setup` or `bun src/index.ts start` and let the first-run wizard write it. The example below registers a `coding`-like workspace and enables the Agent:
+`bun src/index.ts init` generates a default v6 configuration. A simpler approach is usually to run `bun src/index.ts setup` or `bun src/index.ts start` and let the first-run wizard write it. The example below registers a `coding`-like workspace and enables the Agent:
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "server": {
     "host": "127.0.0.1",
     "port": 8765,
@@ -86,7 +87,18 @@ Tasks and sessions are **not configuration fields**. They are durable local data
       "mode": "plan",
       "timeoutMs": 600000,
       "maxOutputBytes": 1048576,
-      "maxConcurrent": 1
+      "maxConcurrent": 1,
+      "desktop": {
+        "enabled": true,
+        "command": "",
+        "serverUrl": "",
+        "serverPasswordEnv": "",
+        "maxHandoffsPerMinute": 5,
+        "contentMaxChars": 100000,
+        "allowComposerDraftLink": false,
+        "draftLinkMaxChars": 4000,
+        "openTimeoutMs": 5000
+      }
     }
   },
   "workspaces": [
@@ -118,6 +130,12 @@ Tasks and sessions are **not configuration fields**. They are durable local data
         "artifact": {
           "read": "allow",
           "upload": "approval"
+        },
+        "desktop": {
+          "create": "allow",
+          "draft": "allow",
+          "open": "allow",
+          "read": "allow"
         }
       }
     }
@@ -164,7 +182,7 @@ Do not add comments to the JSON; the loader does not accept them. Field names ar
 ### `version`
 
 - Type: `5` (current version).
-- Required. The loader also accepts `1` / `2` / `3` / `4` and migrates them to v5 in memory; other values, missing values, and the string `"5"` are rejected.
+- Required. The loader also accepts `1` / `2` / `3` / `4` / `5` and migrates them to v6 in memory; other values, missing values, and the string `"6"` are rejected.
 - Saving always writes `5`; do not silently accept unknown structures.
 
 ### `server`
@@ -192,7 +210,7 @@ The default list covers the default bind address. Do not add public domains to "
 | `id` | string | Yes | Must match `^[a-z0-9][a-z0-9_-]{0,63}$`: lowercase letters, digits, `-`, `_`; the first character cannot be `-`/`_`; maximum 64. Duplicate ids are rejected by the schema. |
 | `name` | string | No | Display name, trimmed, 1–100 characters. When omitted, the path basename is used; when the basename is empty, the id is used. |
 | `path` | string | Yes | Trimmed, 1–4096 characters, no NUL. **Must be an absolute path to be usable by the workspace manager**; manually writing a relative path loads successfully but the workspace is shown as unavailable (`path is not absolute`). |
-| `permissions` | object | No | v5 permission object; when omitted, all defaults below apply. |
+| `permissions` | object | No | v6 permission object; when omitted, all defaults below apply. |
 
 #### Workspace Paths
 
@@ -201,7 +219,7 @@ The default list covers the default bind address. Do not add public domains to "
 - The same canonical path can only be registered once in the CLI; the schema itself only rejects duplicate ids, not duplicate paths. Manual configuration can contain duplicate paths (with different ids), but this is not recommended.
 - MCP `workspace_list` / `workspace_info` / `workspace_status` / `workspace_context` return only basename labels and no absolute paths; the local CLI `workspace list` prints paths for user confirmation.
 
-#### `permissions` (v5)
+#### `permissions` (v6)
 
 ```json
 {
@@ -246,7 +264,7 @@ Read permissions are **allow/deny only**:
 - There is no "read once with approval" flow. Use the workspace `deny` policy to block reads entirely.
 - `command.arbitrary` must always be `deny`; `allow` and `approval` are rejected.
 
-`approval` is supported for `filesystem.write`, `filesystem.copy`, `filesystem.move`, `filesystem.delete`, `git.stage`, `git.commit`, `agent.plan`, `agent.build`, `command.profiles`, and `artifact.upload` (the Git/command/artifact fields are reserved until a later phase).
+`approval` is supported for `filesystem.write`, `filesystem.copy`, `filesystem.move`, `filesystem.delete`, `git.stage`, `git.commit`, `agent.plan`, `agent.build`, `desktop.create`, `desktop.draft`, `desktop.open`, `command.profiles`, and `artifact.upload` (the Git/command/artifact fields are reserved until a later phase).
 
 Direct `file_write` and `file_patch` honor `filesystem.write=approval`: they accept `approvalId`, return `APPROVAL_REQUIRED` with `{ approvalId, paramsHash }` when no approval is supplied, and consume a one-shot approval bound to the exact path/content/hash/edit parameters. `file_apply_changes` checks write/copy/move/delete per change and consumes one approval for the whole ChangeSet; internally it marks the set authorized so the nested single-file write/patch does not double-consume.
 
@@ -264,6 +282,10 @@ Defaults and current enforcement:
 | `git.commit` | `deny` | **Reserved. No Git commit/write tool exists.** May use `approval` for a future phase. |
 | `agent.plan` | `deny` | `agent_run` with plan mode (default mode). May use `approval`. |
 | `agent.build` | `deny` | `agent_run` with build mode. May use `approval`. |
+| `desktop.create` | `deny` | `agent_native_session_create` / native handoff session creation. May use `approval`. |
+| `desktop.draft` | `deny` | `agent_native_session_set_draft` / handoff queue, draft or file fallback. May use `approval`. |
+| `desktop.open` | `deny` | `agent_native_session_open` / handoff desktop navigation request. May use `approval`. |
+| `desktop.read` | `deny` | `agent_native_session_info`. **Allow/deny only.** |
 | `command.profiles` | `deny` | **Reserved. No command tools exist.** May use `approval` for a future phase. |
 | `command.arbitrary` | `deny` | **Must always be `deny`; `allow`/`approval` is rejected by the schema.** |
 | `artifact.read` | `allow` | **Reserved. No artifact tools exist.** **Allow/deny only.** |
@@ -302,11 +324,29 @@ Key behavior:
 - The child process inherits the environment needed by the model provider, but removes `AGENT_BRIDGE_*`, `CONTROL_PLANE_API_KEY`, `NODE_OPTIONS`, `NODE_PATH`, `BUN_OPTIONS`, and the actual variable name specified by `server.authTokenEnv`.
 - Each workspace must also allow the selected mode; otherwise `agent_run` returns `PERMISSION_DENIED` or `APPROVAL_REQUIRED`.
 - `agents` is read when Bridge starts; changes require restarting Bridge. OpenCode's own configuration may hot-reload, but Bridge does not re-read `agents`.
-- Enabling the Agent also registers six `agent_session_*` tools; with the Agent disabled, only the default 27 tools are exposed. There is no separate session-enable flag.
+- Enabling the Agent also registers six `agent_session_*` tools; enabling Desktop Handoff registers six `agent_native_session_*` tools. With either switch off, only the corresponding tools are exposed; with both on, 39 tools are exposed.
 - Tasks are persisted per task under `<dataDir>/tasks`; a restart marks active tasks `interrupted` and never retries them. Prompts are not persisted.
 - Bridge sessions are persisted under `<dataDir>/sessions`. A session has a public `ags_<uuid>` id and an internal native `ses_<uuid>` id; only the public id is returned. A session allows one active task at a time and does not auto-resume after restart.
 - Managed session tasks pass `--session <ses_id>` to OpenCode; one-off `agent_run` tasks still pass `--archived`. Real native-session resume is not verified.
 - Task/session storage is not pruned automatically, and there is no SQLite/database.
+
+### `agents.opencode.desktop`
+
+Desktop Handoff is disabled by default. It connects to the **running** OpenCode Desktop background service; Bridge does not start an isolated `opencode serve` process.
+
+| Field | Type | Default | Constraint/Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Registers six Desktop Handoff tools. Independent of `agents.opencode.enabled`. |
+| `command` | string | `""` | Optional Desktop executable path. Empty means auto-detect (`%LOCALAPPDATA%\Programs\ai.opencode.desktop\OpenCode.exe` on Windows, `/Applications/OpenCode.app/...` on macOS). |
+| `serverUrl` | string | `""` | Optional explicit loopback HTTP URL. Empty means the official state discovery file. Non-loopback URLs are rejected. |
+| `serverPasswordEnv` | string | `""` | Environment variable name containing the Basic-auth password for an explicit server; never a secret value. |
+| `maxHandoffsPerMinute` | integer | `5` | 1–60; in-process rate limit per workspace. |
+| `contentMaxChars` | integer | `100000` | 1,024–200,000; handoff content limit. |
+| `allowComposerDraftLink` | boolean | `false` | Opt-in for the experimental `opencode://new-session?...&prompt=...` path. Full prompt content enters a URL and may be logged; not a native session draft. |
+| `draftLinkMaxChars` | integer | `4000` | 512–8,000; maximum content for the opt-in deep link. |
+| `openTimeoutMs` | integer | `5000` | 1,000–30,000; launcher spawn timeout. |
+
+Discovery file: `%USERPROFILE%\.local\state\opencode\service.json` or `$XDG_STATE_HOME/opencode/service.json`; it contains a local service URL and password. The password is never logged or returned. Native `ses_...` ids are bearer handles. Composer draft write for an existing session and navigation confirmation are not available in OpenCode Desktop 2.4.4; see [`mcp-tools.md`](mcp-tools.md) section 35.
 
 ### `approvals`
 
@@ -404,7 +444,7 @@ Health states: `disabled` when `tunnel.enabled=false`; starting/running/abnormal
 
 Logs do not record request bodies, request headers, tokens, runtime keys, approval ids, prompts, or file content; sensitive field names are redacted. `debug` should not be interpreted as "sensitive content may be logged".
 
-## 4. Migration (v1/v2/v3/v4 → v5)
+## 4. Migration (v1/v2/v3/v4/v5 → v6)
 
 Version history:
 
@@ -413,6 +453,13 @@ Version history:
 - v3: adds `agents`, `agent.run`
 - v4: `tunnel.runtimeKey`, `tunnel.command`; removes `runtimeKeyEnv`
 - v5: granular `allow`/`deny`/`approval` permissions, `approvals`, `maxBatchChanges`, `maxBatchBytes`, `maxContextBytes`
+- v6: `agents.opencode.desktop`, workspace `desktop` permissions (`create`, `draft`, `open`, `read`)
+
+v5 → v6 migration:
+
+- `agents.opencode.desktop` defaults to disabled with the defaults documented above.
+- Every workspace gets `desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" }`.
+- Existing v5 permissions are preserved; no existing file/Git/Agent permission is widened.
 
 v4 → v5 workspace migration:
 
@@ -436,9 +483,9 @@ Loading logic:
 
 1. Read `config.json` and parse the JSON.
 2. Validate the matching strict version schema.
-3. Build v5 in memory.
+3. Build v6 in memory (v5 first if needed, then v6).
 4. **Do not automatically write back to disk**; a plain load does not modify the old file.
-5. `setup` / the first-run `start` wizard / `init --force` / any `saveConfig` writes v5.
+5. `setup` / the first-run `start` wizard / `init --force` / any `saveConfig` writes v6.
 
 Migration limitations:
 
@@ -537,7 +584,7 @@ bun src/index.ts approvals deny <id>
 - First-run wizard: tunnel ID, runtime key, OpenCode; setup always uses/downloads the official `tunnel-client` and does not probe existing installation paths. The OpenCode path is detected automatically and only asked for if not found.
 - Workspaces are optional: the wizard asks `Add a workspace now?`, defaulting to no; use `workspace add` afterwards.
 - Non-interactive is also possible: `--yes --tunnel-id ... --runtime-key ... [--workspace ... --preset ...]`.
-- Creates v5 if the configuration does not exist; if it exists, preserves unrelated fields and saves atomically.
+- Creates v6 if the configuration does not exist; if it exists, preserves unrelated fields and saves atomically.
 
 `start`:
 
@@ -553,7 +600,7 @@ bun src/index.ts approvals deny <id>
 - `--preset` cannot be combined with `--write` / `--agent`.
 - `--write`: sets `filesystem.write=allow` and `filesystem.copy=allow`; move/delete stay `deny`.
 - `--agent`: sets `agent.plan=allow`; build stays `deny`; it does not automatically enable `agents.opencode.enabled` or change `mode`.
-- Default permissions: `filesystem.read=allow`, all other filesystem actions deny, `git.read=allow`, `git.stage/commit=deny`, `agent.plan/build=deny`, `command.*=deny`, `artifact.read=allow`, `artifact.upload=deny`.
+- Default permissions: `filesystem.read=allow`, all other filesystem actions deny, `git.read=allow`, `git.stage/commit=deny`, `agent.plan/build=deny`, `desktop.create/draft/open/read=deny`, `command.*=deny`, `artifact.read=allow`, `artifact.upload=deny`.
 - Preset mapping:
 
 | preset | FS read | FS write | FS copy | FS move | FS delete | Agent plan | Agent build | Artifact upload |
@@ -563,7 +610,7 @@ bun src/index.ts approvals deny <id>
 | `write` | allow | allow | allow | deny | deny | deny | deny | allow |
 | `coding` | allow | allow | allow | approval | approval | allow | approval | approval |
 
-- `git.read` and `artifact.read` are `allow` in every preset; `git.stage`, `git.commit`, `command.profiles`, and `command.arbitrary` are `deny` in every preset.
+- `git.read` and `artifact.read` are `allow` in every preset; `git.stage`, `git.commit`, `command.profiles`, and `command.arbitrary` are `deny` in every preset. `review` and `coding` grant `desktop.create/draft/open/read=allow`; `readonly` and `write` deny them. `--desktop-handoff` grants the group explicitly.
 - Rejects filesystem roots, files, missing paths, duplicate canonical paths, duplicate ids, invalid ids, and empty/overlong names.
 - On success, prints the workspace id, name, absolute path, and permission summary; the absolute path here appears only in local CLI output and does not enter MCP.
 
@@ -577,7 +624,7 @@ bun src/index.ts approvals deny <id>
 
 - Only removes the registration from the configuration; **it does not delete files on disk, approval records, change journals, or trash**.
 - An unknown id returns `WORKSPACE_NOT_FOUND`.
-- Saves the v5 configuration after removal.
+- Saves the v6 configuration after removal.
 
 `approvals`:
 
@@ -590,7 +637,7 @@ bun src/index.ts approvals deny <id>
 ## 8. Initialization, Saving, and Permissions
 
 ```powershell
-bun src/index.ts init          # Create a default v5 configuration
+bun src/index.ts init          # Create a default v6 configuration
 bun src/index.ts init --force  # Overwrite an existing configuration
 ```
 
@@ -604,7 +651,7 @@ bun src/index.ts init --force  # Overwrite an existing configuration
 
 ## 9. Version and Current Limitations
 
-- Configuration version is `5`; `1` / `2` / `3` / `4` are only used for in-memory migration. v0.4.0 adds no configuration version or fields.
+- Configuration version is `6`; `1` / `2` / `3` / `4` / `5` are only used for in-memory migration. v0.5.0 adds `agents.opencode.desktop` and the workspace `desktop` permission group.
 - `agents.opencode`, local `approvals`, ChangeSet limits, workspace status/context, task persistence, and Bridge sessions are implemented.
 - `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, audit, or event tool exists.**
 - There is no `tasks`, `sessions`, `audit`, `events`, or `commandProfiles` configuration section. Task/session data is stored under `<dataDir>`; there is no SQLite or task database.

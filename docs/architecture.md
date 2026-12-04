@@ -1,6 +1,8 @@
-# Architecture (v0.4.0)
+# Architecture (v0.5.0)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.4.0** (Phase 1 foundation plus the first Phase 2 slice: file-backed tasks and Bridge-managed sessions). Future phases are explicitly marked as "future" and are not part of the current API. Configuration remains v5; there is no SQLite.
+This document describes the structures and decisions **implemented in Agent Bridge 0.5.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, plus the first **partial** Desktop Handoff slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
+
+Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.4 does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked.
 
 ## 1. Context and Goals
 
@@ -23,7 +25,8 @@ Local Streamable HTTP MCP service
         ├─ git_status / git_diff / git_log / git_show / git_branch_list
         ├─ agent_list / agent_run / agent_task_status / agent_task_cancel
         ├─ task_list / task_logs / task_result / task_cancel
-        └─ agent_session_create/list/info/prompt/messages/close (Agent enabled only)
+        ├─ agent_session_create/list/info/prompt/messages/close (Agent enabled only)
+        └─ agent_desktop_status / agent_native_session_* (Desktop enabled only)
                    │
                    ├─ ChangeSetService ── ApprovalService (file-backed)
                    │        │
@@ -62,7 +65,7 @@ Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, dis
 ```text
 CLI start
   │
-  ├─ loadConfig() ── config v5 (v1/v2/v3/v4 migrated in memory)
+  ├─ loadConfig() ── config v6 (v1–v5 migrated in memory)
   │
   ├─ TunnelSupervisor(config.tunnel)
   ├─ createBridgeServices(config, logger, tunnelStatus, { dataDir })
@@ -77,6 +80,8 @@ CLI start
   │    ├─ TaskManager(workspaceManager, registry, approvalService,
   │    │              store=<dataDir>/tasks)
   │    ├─ SessionService(<dataDir>/sessions)          # only when Agent enabled
+  │    ├─ DesktopHandoffService(<dataDir>/handoffs)   # only when Desktop enabled
+  │    │    └─ OpenCodeServerClient → official Desktop service discovery
   │    ├─ WorkspaceStatusService(workspaceManager, taskManager)
   │    ├─ ContextService(workspaceManager, fileService, gitService, security, metadata)
   │    └─ HealthService(config)
@@ -88,6 +93,8 @@ CLI start
        │    └─ scan <dataDir>/tasks; active tasks → interrupted; no auto retry
        ├─ sessionService.initialize()
        │    └─ scan <dataDir>/sessions; reconcile current task; no auto resume
+       ├─ desktopHandoffService.initialize()
+       │    └─ probe the running Desktop service; no auto open/execute
        ├─ createBridgeMcpHandler(services)
        ├─ node:http server (loopback)
        └─ per request → new McpServer → register 27 tools, or 33 with sessions
@@ -106,7 +113,7 @@ POST /mcp
   │
   └─ tool handler
        ├─ workspaceManager.require(id)       # re-realpath/revalidate root
-       ├─ permissionFor/assertPermission(...) # v5 file/Git/Agent policies
+       ├─ permissionFor/assertPermission(...) # v6 file/Git/Agent/desktop policies
        ├─ resolveWorkspacePath(...)          # relative path + blocked + symlink + realpath
        ├─ FileService / ChangeSetService / ContextService / WorkspaceStatusService
        │   or GitService
@@ -122,7 +129,7 @@ file_apply_changes
   │
   ├─ normalize changes, enforce maxBatchChanges, resolve workspace
   ├─ preflight every change in order
-  │    ├─ v5 policy: allow / deny / approval (patch counts as write)
+  │    ├─ v6 policy: allow / deny / approval (patch counts as write)
   │    ├─ resolve paths with path safety; regular files only
   │    ├─ expectedHash checks, size limits, patch application to memory
   │    ├─ duplicate/path-overlap conflicts
@@ -214,7 +221,28 @@ agent_session_messages(sessionId)
 
 Session mutations are serialized in-process, so two concurrent prompts cannot both start. `agent_session_close` requires no current task; closing is idempotent. The internal native id is persisted but never included in a public summary, info, message, or task snapshot. On restart, an active task is already `interrupted` from TaskManager recovery; session reconciliation clears `currentTaskId`, sets `lastTaskStatus`, and returns the session to `active`. It never submits a new task automatically.
 
-### 2.7 Workspace Context Flow
+### 2.7 Desktop Handoff Flow
+
+```text
+agent_native_session_handoff
+  │
+  ├─ workspaceManager.require + desktop permissions/approval
+  ├─ discover official local Service (state file -> Basic auth -> /api/info)
+  ├─ map workspace root to exact OpenCode project (/api/location)
+  ├─ native_queue (default):
+  │    ├─ POST /api/session (client id, title, location); no inference
+  │    ├─ POST /api/session/{id}/prompt {resume:false, delivery:"queue"}
+  │    ├─ launch Desktop with opencode://session/<id> (request only)
+  │    └─ record handoff metadata (no prompt text)
+  ├─ desktop_draft (opt-in):
+  │    └─ launch opencode://new-session?directory&prompt (new draft tab)
+  └─ file fallback:
+       └─ write .agent-bridge/handoffs/<id>.md when filesystem.write=allow
+```
+
+`desktopOpened` is always false unless a future public acknowledgement exists. `agent_native_session_info` reads only bounded assistant text/tool names and inbox counts; it never returns user prompts or tool arguments. See `docs/mcp-tools.md` section 35 for the full capability boundary.
+
+### 2.8 Workspace Context Flow
 
 ```text
 workspace_context
@@ -245,13 +273,14 @@ It remains a **modular monolith**: single process, single repository, directorie
 | Module | Responsibility |
 | --- | --- |
 | `src/cli` | `init`/`setup`/`start`/`status`/`doctor`/`workspace`/`approvals` commands; presets and shared services |
-| `src/config` | Data directory, v5 schema, v1–v4 migration, load/atomic save, environment variable overrides |
-| `src/core/health.ts` | Transport-agnostic `HealthService`; appends capabilities when the Agent is enabled |
-| `src/core/workspace` | `WorkspaceManager`, v5 permissions, path safety, workspace types |
+| `src/config` | Data directory, v6 schema, v1–v5 migration, load/atomic save, environment variable overrides |
+| `src/core/health.ts` | Transport-agnostic `HealthService`; appends capabilities when the Agent/Desktop are enabled |
+| `src/core/workspace` | `WorkspaceManager`, v6 permissions, path safety, workspace types |
 | `src/approval` | File-backed one-shot approval records, stable params hash, TTL/status transitions, CLI formatting |
 | `src/agents` | `AgentAdapter`, registry, OpenCode adapter, process cleanup, TaskManager (queue, lifecycle, logs/results, recovery) |
 | `src/tasks` | Task contracts, file-backed TaskStore (`<dataDir>/tasks`), ordered events/results, in-memory store for tests |
 | `src/sessions` | Persisted Bridge session records, public/native id mapping, one-active-task SessionService, restart reconciliation |
+| `src/desktop` | Official OpenCode Desktop discovery, HTTP client, native session adapter, deep links/launcher, handoff metadata store and DesktopHandoffService |
 | `src/services/filesystem` | File tree/read/batch/write/patch/find/search/stat, ChangeSet, journal, shared walker/output budget |
 | `src/services/context` | Bounded AGENTS.md/README/explicit-file context, optional metadata, cursor pagination |
 | `src/services/workspace` | Live workspace status/availability/permission snapshots |
@@ -267,12 +296,12 @@ Future phases add persistence, command, artifact, audit, and sandbox modules wit
 
 - At construction, reads `config.workspaces` and runs `realpathSync.native` on each path, capturing the canonical root.
 - Unavailable workspaces do not prevent the service from starting; a short reason is recorded (`path does not exist`, `path is not a directory`, `path is not absolute`, `filesystem root is not allowed as a workspace`).
-- `list()` returns MCP-safe summaries: id, name, `rootLabel` (basename), full v5 permissions, available, and optional unavailableReason. **No absolute paths.**
+- `list()` returns MCP-safe summaries: id, name, `rootLabel` (basename), full v6 permissions, available, and optional unavailableReason. **No absolute paths.**
 - `require(id)` on every call:
   1. Confirms the id is registered and has a canonical root;
   2. `realpath(config.path)` and compares it with the root captured at construction (case-insensitive on Windows);
   3. `stat` confirms it is still a directory;
-  4. Returns the canonical root and a copy of the v5 permissions.
+  4. Returns the canonical root and a copy of the v6 permissions.
 - Returns `WORKSPACE_CHANGED` when the root has been moved/replaced/become a link; error messages contain no paths.
 - `WorkspaceStatusService` uses `list()` plus `require()` to report availability and permissions without throwing for a moved root.
 
@@ -348,7 +377,7 @@ stat(workspaceId, { path, includeHash? })
 
 - Operations are `write`, `patch`, `copy`, `move`, and `delete`, applied in array order.
 - `security.maxBatchChanges` (1–200, default 50) bounds the number of changes; `security.maxBatchBytes` (1 KiB–16 MiB, default 4 MiB) bounds total non-delete content bytes.
-- Every change goes through v5 policy: `patch` is treated as `write`; copy/move/delete use their own permission. The policy may return `allow`, `deny`, or `approval`.
+- Every change goes through v6 policy: `patch` is treated as `write`; copy/move/delete use their own permission. The policy may return `allow`, `deny`, or `approval`.
 - Path safety is re-run for sources, destinations, and parents. Only regular files are accepted; directories are rejected (`NOT_A_FILE`). There is no recursive directory delete.
 - Expected hash rules:
   - `write` requires `expectedHash` when overwriting or when the target appeared after preflight;
@@ -523,35 +552,37 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - **A new `McpServer` is created for every HTTP request**; tool registration happens inside the factory.
 - Shared services: `WorkspaceManager`, `FileService`, `ChangeSetService`, `ApprovalService`, `GitService`, `ContextService`, `WorkspaceStatusService`, `AgentRegistry`, `TaskManager`, optional `SessionService`, `HealthService`.
 - The application layer keeps no per-connection session state; file/Git/context calls do not depend on the previous call; Agent tasks are linked by explicit task id; Bridge sessions by explicit `ags_` id; ChangeSets have explicit transaction ids.
-- Tool count is **27 by default**: the previous 23 plus `task_list`, `task_logs`, `task_result`, `task_cancel`. When `agents.opencode.enabled=true`, six session tools are registered, for **33 total**. The session tools are absent, not denied, when the Agent is disabled.
+- Tool count is **27 by default**. When `agents.opencode.enabled=true`, six Bridge session tools are registered, for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches enabled the server exposes **39 tools**. Disabled feature tools are absent, not merely denied.
 - Success result: `content[0].text` + `structuredContent`; error result: `isError: true` + `{ error: { code, message, details? } }` in `content[0].text`.
 - Error details may carry safe machine-readable values (`approvalId`, `paramsHash`, `currentHash`, `transactionId`, limits, counts, and sanitized conflict objects). `tool-result.ts` drops path/token/secret/prompt/content keys, sanitizes path-like strings, retains safe nested object arrays (arrays capped at 50, depth limited), and never carries file content.
 - Error messages go through the absolute-path fallback scrubbing in `tool-result.ts`; the service layer also keeps error messages path-free (Agent output is model data and gets separate root replacement).
 - `maxToolInputElements=10,000`; input schemas are strict and unknown fields are rejected.
 - Tool schema JSON measures approximately **59.5 KB for 27 tools** and **70.9 KB for 33 tools**. The earlier 35 KB target is not met; no module gating exists beyond registering session tools only with the enabled Agent.
 
-## 13. Configuration v5 and Migration
+## 13. Configuration v6 and Migration
 
-- `version: 5` adds granular v5 permissions, `approvals`, and the `maxBatchChanges`/`maxBatchBytes`/`maxContextBytes` limits.
+- `version: 6` adds `agents.opencode.desktop` and a workspace `desktop` permission group; v5's granular permissions, `approvals`, and limits remain.
 - Permission categories:
   - `filesystem`: `read`, `write`, `copy`, `move`, `delete`;
   - `git`: `read`, `stage`, `commit`;
   - `agent`: `plan`, `build`;
+  - `desktop`: `create`, `draft`, `open`, `read`;
   - `command`: `profiles`, `arbitrary` (`arbitrary` must always be `deny`);
   - `artifact`: `read`, `upload`.
-- Write/copy/move/delete, Git stage/commit, Agent plan/build, `command.profiles`, and `artifact.upload` accept `allow`, `deny`, or `approval`. Read fields (`filesystem.read`, `git.read`, `artifact.read`) accept only `allow`/`deny`; `command.arbitrary` must be `deny`. Defaults deny writes, copies, moves, deletes, Git stage/commit, command, and both Agent modes.
-- v1/v2/v3/v4 are migrated to v5 in memory:
+- Write/copy/move/delete, Git stage/commit, Agent plan/build, `desktop.create/draft/open`, `command.profiles`, and `artifact.upload` accept `allow`, `deny`, or `approval`. Read fields (`filesystem.read`, `git.read`, `desktop.read`, `artifact.read`) accept only `allow`/`deny`; `command.arbitrary` must be `deny`. Defaults deny all desktop actions.
+- v1–v5 are migrated to v6 in memory:
   - v1 adds default workspaces/security/Agent/approvals;
-  - v2 adds the Agent and maps `agent.run` into v5 agent permissions;
+  - v2 adds the Agent and maps `agent.run` into granular agent permissions;
   - v3 adds `agents`; v4 adds `tunnel.runtimeKey`/`tunnel.command`;
-  - v4 migration preserves `filesystem.read`/`write` and `git.read`, defaults new file/Git actions to `deny`, and maps `agent.run`/mode (`run=allow` + `build` → `agent.build=approval`).
-- Merely loading an old configuration does not rewrite disk; `setup`/`saveConfig`/`workspace add/remove` write v5.
+  - v5 adds granular permissions/approvals/limits;
+  - v5 migration adds `desktop` deny defaults and a disabled `agents.opencode.desktop`.
+- Merely loading an old configuration does not rewrite disk; `setup`/`saveConfig`/`workspace add/remove` write v6.
 - `saveConfig` runs `parseConfig` first, then atomic write: temporary file + rename; directory `0700`, file `0600` (best effort).
-- Strict schema: unknown fields, duplicate workspace ids, invalid permissions, `allowOutsideWorkspace=true`, `command.arbitrary != deny`, and invalid Agent/Tunnel/approval configuration are all rejected.
+- Strict schema: unknown fields, duplicate workspace ids, invalid permissions, non-loopback desktop URLs, `allowOutsideWorkspace=true`, `command.arbitrary != deny`, and invalid Agent/Tunnel/desktop/approval configuration are all rejected.
 - Environment variable overrides are limited to host/port/log level; `workspace` commands use `loadConfigFile` and do not write environment overrides into the configuration.
 - `tunnel.runtimeKey` is a plaintext local convenience mode; it does not enter logs/health/MCP output, but the same user can read the configuration.
-- Configuration remains v5; v0.4.0 adds no configuration fields. Task/session storage is data under `<dataDir>`, not a `tasks`/`sessions` configuration section.
-- `command.*` and `artifact.*` are permission placeholders only; no command/artifact/audit/event tools exist. Task and session tools are implemented as documented.
+- Task/session/handoff storage is data under `<dataDir>`, not configuration sections.
+- `command.*` and `artifact.*` are permission placeholders only; no command/artifact/audit/event tools exist. Task, session, and Desktop Handoff tools are implemented as documented.
 - `.npmrc` pins the public npm registry; `bun.lock` contains no internal registry URLs.
 
 ## 14. Key Designs and ADRs
@@ -809,3 +840,12 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - Under Bun 1.3.10, `runtime.node` is the Node-compatible version emulated by Bun, not the host Node version.
 - The macOS/Linux configuration/path/Agent logic has unit tests, but no full runtime smoke test; Windows is the primary platform.
 - Tool schema JSON is approximately 59.5 KB for 27 tools and 70.9 KB for 33 tools, above the earlier 35 KB target; that target is not met.
+- Desktop Handoff cannot write an existing native session's composer draft or confirm navigation on OpenCode Desktop 2.4.4. Native `ses_` ids are bearer handles. The native queue is not a draft and will be delivered the next time the session runs. The experimental new-session deep link puts full content in a URL and is disabled by default.
+
+## 17. Desktop Handoff Design Record
+
+**Decision**: connect to the running OpenCode Desktop background service using its official state discovery file and HTTP Basic auth. Create native sessions with `POST /api/session`; queue non-inference input with `POST /api/session/{id}/prompt` using `resume:false` and `delivery:"queue"`; request navigation with `opencode://session/<id>`. Never start an isolated `opencode serve` instance, never modify `drafts.sqlite`, and never simulate keyboard/mouse input.
+
+**Why**: this preserves the user's current Desktop environment, model/agent selection, and manual execution. The queue path is the only public 2.4.4 API that stores pending user input without starting the model.
+
+**Consequences**: OpenCode 2.4.4 does not expose composer-draft write for an existing session or navigation confirmation. `desktopOpened` remains false/unconfirmed, and `agent_native_session_set_draft` returns `queued_input`, not `composer_draft`. Full compliance requires an upstream `draft.write`/`openSession` acknowledgement API or a Desktop extension. The experimental `new-session` deep link can prefill a new draft tab but is disabled by default because it puts full content in a URL and does not create a native session/title.

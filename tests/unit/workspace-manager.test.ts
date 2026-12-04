@@ -36,7 +36,7 @@ function makeWorkspaceDirectory(parent: string, name = "example-project"): strin
 const DEFAULT_PERMISSIONS: WorkspacePermissions = workspacePermissions();
 
 function configFor(workspaces: unknown[]): BridgeConfig {
-  return parseConfig({ version: 5, workspaces });
+  return parseConfig({ version: 6, workspaces });
 }
 
 function resolvedWorkspace(

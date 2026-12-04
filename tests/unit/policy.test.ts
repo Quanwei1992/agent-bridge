@@ -14,6 +14,7 @@ function defaultPermissions(overrides: Partial<WorkspacePermissions> = {}): Work
     agent: { plan: "deny", build: "deny" },
     command: { profiles: "deny", arbitrary: "deny" },
     artifact: { read: "allow", upload: "deny" },
+    desktop: { create: "deny", draft: "deny", open: "deny", read: "deny" },
     ...overrides,
   };
 }

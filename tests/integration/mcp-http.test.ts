@@ -152,7 +152,7 @@ async function expectBridgeTools(client: Client): Promise<void> {
   expect(result.structuredContent).toMatchObject({
     status: "ok",
     name: "agent-bridge",
-    version: "0.4.0",
+    version: "0.5.0",
     transport: "streamable-http",
     protocol: { modern: "2026-07-28", legacy: "stateless" },
     tunnel: { enabled: false, state: "disabled" },
@@ -246,7 +246,7 @@ describe("Streamable HTTP server", () => {
     expect(body).toMatchObject({
       status: "ok",
       name: "agent-bridge",
-      version: "0.4.0",
+      version: "0.5.0",
       transport: "streamable-http",
       capabilities: CAPABILITIES,
     });

@@ -185,7 +185,7 @@ beforeAll(async () => {
   await git(["branch", "feature"]);
 
   const parsed = parseConfig({
-    version: 5,
+    version: 6,
     agents: {
       opencode: {
         enabled: true,

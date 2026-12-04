@@ -1,7 +1,13 @@
 import { BridgeError } from "../../shared/errors.js";
 import type { PermissionPolicy, ResolvedWorkspace } from "./types.js";
 
-export type PermissionCategory = "filesystem" | "git" | "agent" | "command" | "artifact";
+export type PermissionCategory =
+  | "filesystem"
+  | "git"
+  | "agent"
+  | "command"
+  | "artifact"
+  | "desktop";
 
 /**
  * Known actions plus the legacy `agent.run` action. v4 called the agent
@@ -22,6 +28,9 @@ export type PermissionAction =
   | "profiles"
   | "arbitrary"
   | "upload"
+  | "create"
+  | "draft"
+  | "open"
   | "run";
 
 function agentRunPolicy(workspace: ResolvedWorkspace): PermissionPolicy {
@@ -109,6 +118,23 @@ function policyFor(
           return artifact.read ?? "deny";
         case "upload":
           return artifact.upload ?? "deny";
+        default:
+          return "deny";
+      }
+    }
+
+    case "desktop": {
+      if (workspace.permissions.desktop === undefined) return "deny";
+      const desktop = workspace.permissions.desktop;
+      switch (action) {
+        case "create":
+          return desktop.create ?? "deny";
+        case "draft":
+          return desktop.draft ?? "deny";
+        case "open":
+          return desktop.open ?? "deny";
+        case "read":
+          return desktop.read ?? "deny";
         default:
           return "deny";
       }

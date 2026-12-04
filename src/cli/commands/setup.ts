@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { Command } from "commander";
 import { configPath, loadConfigFile, saveConfig } from "../../config/index.js";
 import { type BridgeConfig, createDefaultConfig, parseConfig } from "../../config/schema.js";
+import { detectDesktopCommand } from "../../desktop/launcher.js";
 import { BridgeError, ConfigError } from "../../shared/errors.js";
 import { installTunnel } from "../../tunnel/install.js";
 import { findOpenCodeCli } from "../detect-tools.js";
@@ -23,6 +24,12 @@ export interface SetupWorkspaceInput {
   readonly name?: string;
 }
 
+export interface SetupDesktopInput {
+  readonly enabled: boolean;
+  readonly command?: string;
+  readonly allowComposerDraftLink?: boolean;
+}
+
 export interface SetupInput {
   readonly tunnel?: {
     readonly enabled: boolean;
@@ -33,6 +40,7 @@ export interface SetupInput {
   };
   readonly workspace?: SetupWorkspaceInput;
   readonly agent?: SetupAgentInput;
+  readonly desktop?: SetupDesktopInput;
 }
 
 export interface SetupCliOptions {
@@ -50,6 +58,9 @@ export interface SetupCliOptions {
   readonly agentModel?: string;
   readonly mode?: string;
   readonly allowBuild?: boolean;
+  readonly desktopHandoff?: boolean;
+  readonly desktopCommand?: string;
+  readonly allowComposerDraftLink?: boolean;
 }
 
 /** Applies setup choices without touching the filesystem. */
@@ -80,6 +91,25 @@ export function applySetup(config: BridgeConfig, input: SetupInput): BridgeConfi
           ...(input.agent.command === undefined ? {} : { command: input.agent.command }),
           ...(input.agent.model === undefined ? {} : { model: input.agent.model }),
           ...(input.agent.mode === undefined ? {} : { mode: input.agent.mode }),
+        },
+      },
+    };
+  }
+
+  if (input.desktop !== undefined) {
+    next = {
+      ...next,
+      agents: {
+        opencode: {
+          ...next.agents.opencode,
+          desktop: {
+            ...next.agents.opencode.desktop,
+            enabled: input.desktop.enabled,
+            ...(input.desktop.command === undefined ? {} : { command: input.desktop.command }),
+            ...(input.desktop.allowComposerDraftLink === undefined
+              ? {}
+              : { allowComposerDraftLink: input.desktop.allowComposerDraftLink }),
+          },
         },
       },
     };
@@ -193,6 +223,25 @@ export async function runSetup(
     const tunnelCommand = wantsTunnel ? (await install({ env })).path : existing.tunnel.command;
     const agentCommand =
       options.agentCommand ?? findOpenCodeCli({ env }) ?? existing.agents.opencode.command;
+    const desktopDetection = detectDesktopCommand({
+      command: options.desktopCommand ?? existing.agents.opencode.desktop.command,
+      env,
+    });
+    const desktopEnabled = options.desktopHandoff ?? existing.agents.opencode.desktop.enabled;
+    const desktopInput =
+      options.desktopHandoff === undefined &&
+      options.desktopCommand === undefined &&
+      options.allowComposerDraftLink === undefined
+        ? undefined
+        : {
+            enabled: desktopEnabled,
+            ...(desktopDetection.command === undefined
+              ? {}
+              : { command: desktopDetection.command }),
+            ...(options.allowComposerDraftLink === undefined
+              ? {}
+              : { allowComposerDraftLink: options.allowComposerDraftLink }),
+          };
 
     const next = applySetup(existing, {
       tunnel: {
@@ -222,6 +271,7 @@ export async function runSetup(
             },
           }
         : {}),
+      ...(desktopInput === undefined ? {} : { desktop: desktopInput }),
     });
 
     saveConfig(next, { env });
@@ -240,6 +290,8 @@ export async function runSetup(
   let agentCommand = existing.agents.opencode.command;
   let agentModel = existing.agents.opencode.model;
   let agentMode: "plan" | "build" = existing.agents.opencode.mode;
+  let enableDesktop = existing.agents.opencode.desktop.enabled;
+  let desktopCommand = existing.agents.opencode.desktop.command;
 
   try {
     useTunnel =
@@ -298,6 +350,25 @@ export async function runSetup(
         if (!confirmed) throw new BridgeError("Setup cancelled.", { code: "SETUP_CANCELLED" });
       }
     }
+
+    enableDesktop =
+      options.desktopHandoff ??
+      (await prompter.confirm(
+        "Enable OpenCode Desktop Handoff?",
+        existing.agents.opencode.desktop.enabled,
+      ));
+    if (enableDesktop) {
+      const detected = detectDesktopCommand({
+        command: options.desktopCommand ?? desktopCommand,
+        env,
+      });
+      desktopCommand =
+        detected.command ??
+        (await prompter.ask(
+          "OpenCode Desktop executable path (optional)",
+          desktopCommand || undefined,
+        ));
+    }
   } finally {
     prompter.close();
   }
@@ -336,6 +407,13 @@ export async function runSetup(
       : {
           agent: { enabled: false },
         }),
+    desktop: {
+      enabled: enableDesktop,
+      ...(desktopCommand.length === 0 ? {} : { command: desktopCommand }),
+      ...(options.allowComposerDraftLink === undefined
+        ? {}
+        : { allowComposerDraftLink: options.allowComposerDraftLink }),
+    },
   });
 
   saveConfig(next, { env });
@@ -351,6 +429,7 @@ function setupSummary(config: BridgeConfig): string {
   lines.push(
     `Agent: ${config.agents.opencode.enabled ? `${config.agents.opencode.command} (${config.agents.opencode.mode})` : "disabled"}`,
   );
+  lines.push(`Desktop Handoff: ${config.agents.opencode.desktop.enabled ? "enabled" : "disabled"}`);
   lines.push(`Workspaces: ${config.workspaces.length}`);
   return lines.join("\n");
 }
@@ -372,6 +451,12 @@ export function createSetupCommand(): Command {
     .option("--agent-model <model>", "OpenCode model")
     .option("--mode <mode>", "agent mode: plan or build")
     .option("--allow-build", "required for non-interactive build mode")
+    .option("--desktop-handoff", "enable OpenCode Desktop Handoff")
+    .option("--desktop-command <path>", "OpenCode Desktop executable path")
+    .option(
+      "--allow-composer-draft-link",
+      "allow full prompt content in the experimental Desktop draft deep link",
+    )
     .action(async (options: SetupCliOptions) => {
       const config = await runSetup(options, process.env);
       process.stdout.write(`${setupSummary(config)}\n`);

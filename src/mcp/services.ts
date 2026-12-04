@@ -5,6 +5,10 @@ import { resolveConfigHome } from "../config/index.js";
 import type { BridgeConfig } from "../config/schema.js";
 import { HealthService, type TunnelStatus } from "../core/health.js";
 import { WorkspaceManager } from "../core/workspace/index.js";
+import { OpenCodeServerClient } from "../desktop/client.js";
+import { discoverOpenCodeService } from "../desktop/discovery.js";
+import { DesktopHandoffService } from "../desktop/handoff-service.js";
+import { FileHandoffStore } from "../desktop/handoff-store.js";
 import { ContextService } from "../services/context/index.js";
 import { ChangeSetService } from "../services/filesystem/change-set.js";
 import { FileChangeSetPolicy } from "../services/filesystem/change-set-policy.js";
@@ -26,6 +30,7 @@ export interface BridgeServices {
   readonly agentRegistry: AgentRegistry;
   readonly taskManager: TaskManager;
   readonly sessionService?: SessionService;
+  readonly desktopHandoffService?: DesktopHandoffService;
   readonly approvalService: ApprovalService;
   readonly changeSetService: ChangeSetService;
   readonly workspaceStatusService: WorkspaceStatusService;
@@ -37,6 +42,8 @@ export interface BridgeServices {
 export interface BridgeServicesOptions {
   /** Data directory for approvals/change journals; defaults to AGENT_BRIDGE_HOME. */
   readonly dataDir?: string;
+  /** Environment used for Desktop discovery and the launcher. */
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 export function createBridgeServices(
@@ -99,6 +106,34 @@ export function createBridgeServices(
         logger,
       })
     : undefined;
+  const env = options.env ?? process.env;
+  const desktopConfig = config.agents.opencode.desktop;
+  const desktopHandoffService = desktopConfig.enabled
+    ? new DesktopHandoffService({
+        workspaceManager,
+        fileService,
+        approvalService,
+        approvalsEnabled: config.approvals.enabled,
+        desktop: desktopConfig,
+        gateway: new OpenCodeServerClient({
+          discover: () =>
+            discoverOpenCodeService({
+              env,
+              ...(desktopConfig.serverUrl.length === 0
+                ? {}
+                : { explicitUrl: desktopConfig.serverUrl }),
+              ...(desktopConfig.serverPasswordEnv.length === 0
+                ? {}
+                : { passwordEnv: desktopConfig.serverPasswordEnv }),
+            }),
+          logger,
+        }),
+        store: new FileHandoffStore({ dataDir, logger }),
+        logger,
+        env,
+        sensitiveEnvNames: [config.server.authTokenEnv, "CONTROL_PLANE_API_KEY"],
+      })
+    : undefined;
   const workspaceStatusService = new WorkspaceStatusService({
     workspaceManager,
     taskManager,
@@ -122,6 +157,9 @@ export function createBridgeServices(
   const health = new HealthService({
     config,
     ...(tunnelStatus === undefined ? {} : { tunnelStatus }),
+    ...(desktopHandoffService === undefined
+      ? {}
+      : { desktopHandoffStatus: () => desktopHandoffService.healthSnapshot() }),
   });
 
   return {
@@ -131,6 +169,7 @@ export function createBridgeServices(
     agentRegistry,
     taskManager,
     ...(sessionService === undefined ? {} : { sessionService }),
+    ...(desktopHandoffService === undefined ? {} : { desktopHandoffService }),
     approvalService,
     changeSetService,
     workspaceStatusService,

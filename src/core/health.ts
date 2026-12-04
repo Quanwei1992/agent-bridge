@@ -1,4 +1,5 @@
 import type { BridgeConfig } from "../config/schema.js";
+import type { DesktopProbeResult } from "../desktop/types.js";
 import {
   APP_NAME,
   CAPABILITIES,
@@ -49,6 +50,7 @@ export interface HealthSnapshot {
   readonly tunnel: HealthTunnel;
   readonly runtime: HealthRuntime;
   readonly capabilities: readonly string[];
+  readonly desktopHandoff?: DesktopProbeResult;
 }
 
 export interface HealthServiceOptions {
@@ -57,6 +59,7 @@ export interface HealthServiceOptions {
   readonly now?: () => number;
   readonly version?: string;
   readonly tunnelStatus?: () => TunnelStatus;
+  readonly desktopHandoffStatus?: () => DesktopProbeResult;
 }
 
 function runtimeSnapshot(): HealthRuntime {
@@ -88,6 +91,8 @@ export class HealthService {
   private readonly version: string;
   private readonly tunnelEnabled: boolean;
   private readonly tunnelStatus?: () => TunnelStatus;
+  private readonly desktopHandoffStatus?: () => DesktopProbeResult;
+  private readonly desktopHandoffFallback: DesktopProbeResult;
   private readonly capabilities: string[];
 
   constructor(options: HealthServiceOptions) {
@@ -96,11 +101,38 @@ export class HealthService {
     this.version = options.version ?? VERSION;
     this.tunnelEnabled = options.config.tunnel.enabled;
     this.tunnelStatus = options.tunnelStatus;
+    this.desktopHandoffStatus = options.desktopHandoffStatus;
+    const desktopEnabled = options.config.agents.opencode.desktop.enabled;
+    this.desktopHandoffFallback = {
+      configured: desktopEnabled,
+      available: false,
+      serverConnected: false,
+      stale: true,
+      ...(desktopEnabled ? {} : { errorCode: "DESKTOP_DISABLED" }),
+      capabilities: {
+        nativeSessionCreate: "unverified",
+        nativeSessionRead: "unverified",
+        queuedInput: "unverified",
+        composerDraftExistingSession: "unsupported",
+        composerDraftNewSession: "unsupported",
+        desktopOpen: "unverified",
+        desktopOpenConfirmed: "unsupported",
+      },
+      warnings: [
+        desktopEnabled
+          ? "Desktop Handoff has not been probed yet."
+          : "Desktop Handoff is disabled (agents.opencode.desktop.enabled=false).",
+      ],
+      checkedAt: new Date(this.startedAt).toISOString(),
+    };
     this.capabilities = [...CAPABILITIES].filter(
       (capability) => capability !== "approval.local" || options.config.approvals.enabled,
     );
     if (options.config.agents.opencode.enabled) {
       this.capabilities.push("agent.opencode", "agent.tasks", "agent.sessions");
+    }
+    if (options.config.agents.opencode.desktop.enabled) {
+      this.capabilities.push("desktop.handoff");
     }
   }
 
@@ -120,6 +152,7 @@ export class HealthService {
       tunnel: this.tunnelSnapshot(),
       runtime: runtimeSnapshot(),
       capabilities: [...this.capabilities],
+      desktopHandoff: this.desktopHandoffStatus?.() ?? this.desktopHandoffFallback,
     };
   }
 
