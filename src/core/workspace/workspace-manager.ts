@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, parse } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { BridgeConfig, WorkspaceConfig } from "../../config/schema.js";
 import { BridgeError, isErrnoError } from "../../shared/errors.js";
 import type { Logger } from "../../shared/logger.js";
@@ -64,20 +65,55 @@ function unavailableReason(error: unknown): string {
  * path that moved or now resolves to a different canonical location.
  */
 export class WorkspaceManager {
-  private readonly entries = new Map<string, WorkspaceEntry>();
+  private entries = new Map<string, WorkspaceEntry>();
+  private readonly logger?: Logger;
 
   constructor(config: BridgeConfig, logger?: Logger) {
+    this.logger = logger;
+    this.applyConfig(config);
+  }
+
+  /**
+   * Replaces the in-memory workspace snapshot with a freshly validated config.
+   * All dependent services hold this manager instance, so a UI edit becomes
+   * visible to subsequent file/Git/Agent calls without a process restart.
+   */
+  applyConfig(config: BridgeConfig): void {
+    const next = new Map<string, WorkspaceEntry>();
     for (const workspace of config.workspaces) {
       const entry = loadWorkspace(workspace);
-      this.entries.set(workspace.id, entry);
+      next.set(workspace.id, entry);
 
       if (entry.canonicalRoot === undefined) {
-        logger?.warn("workspace unavailable", {
+        this.logger?.warn("workspace unavailable", {
           id: workspace.id,
           reason: entry.unavailableReason ?? "path could not be resolved",
         });
       }
     }
+
+    this.entries = next;
+    this.logger?.info("workspace config applied", { workspaces: next.size });
+  }
+
+  /** Configured path captured by the current snapshot; admin/diagnostic use. */
+  configuredPath(id: string): string | undefined {
+    return this.entries.get(id)?.config.path;
+  }
+
+  /**
+   * True when the loaded entry has the same configured path, derived name and
+   * permissions as the supplied parsed workspace. Unlike `require()`, this also
+   * works for a workspace that was unavailable at load time.
+   */
+  matchesConfig(workspace: WorkspaceConfig): boolean {
+    const entry = this.entries.get(workspace.id);
+    if (entry === undefined) return false;
+    return (
+      samePath(entry.config.path, workspace.path) &&
+      entry.name === (workspace.name ?? (basename(workspace.path) || workspace.id)) &&
+      isDeepStrictEqual(entry.permissions, workspace.permissions)
+    );
   }
 
   /** MCP-facing summaries; never includes absolute paths. */

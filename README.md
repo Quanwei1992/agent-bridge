@@ -4,9 +4,22 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge → create a Tunnel and runtime key in the OpenAI Platform → `agb setup` → `agb start` → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.5.0**. Adds a first **Desktop Handoff** slice: discover the running OpenCode Desktop service, create native sessions, queue non-inference pending input, request Desktop navigation, read bounded native results, and fall back to a Markdown file. Configuration is **v6**. OpenCode Desktop 2.4.4 still has **no public API for writing an existing session's composer draft or for confirming navigation**; the full "native session + editable composer + confirmed open" flow requires an upstream/plugin capability. See the limitations below.
+> Current version: **0.6.0**. Adds a **local Web UI** (limited Phase 4 early slice): a loopback-only approvals center, health/workspace/task/session monitoring, and live workspace registration/permission administration. Configuration remains **v6**; the UI is enabled per start with `agb start --ui` and adds no MCP tools. The previous **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
 
-## 0. What Is New in 0.5.0
+## 0. What Is New in 0.6.0
+
+- **Local Web UI**: `agb start --ui` serves `/ui` from the same loopback process and port as `/mcp` and `/health`.
+- **Approvals center**: pending/approved/denied/expired/used lists, details, TTL countdown, **Approve once** and **Deny**. The existing one-shot/TTL/paramsHash semantics are unchanged.
+- **Monitoring**: health/tunnel/runtime, workspaces and v6 permissions, task output/logs/result, and Bridge session messages.
+- **Workspace administration**: create, rename, change path, delete registration, choose a preset, and edit the full v6 permission matrix from the UI. Changes are saved to `config.json` and applied immediately to subsequent operations via `WorkspaceManager.applyConfig()`; no restart is required. Deletion never deletes files and is blocked while active tasks or non-closed sessions exist.
+- **Per-start UI token**: printed only in the `/ui/#token=…` startup URL, stored in browser `sessionStorage`, and required on every `/api/rpc` request. It is not written to config, logs, or `/health`.
+- **Browser hardening**: Host/Origin validation, no CORS, JSON-only RPC, CSP with no inline scripts or external assets, `X-Frame-Options: DENY`, and no-store responses.
+- **Explicit non-goals**: no file editing, Agent prompt submission, session close, task cancellation, server/tunnel/Agent/approval config editing, audit log, multi-user/TLS, or Tunnel exposure.
+- **No configuration version change**: still v6; the UI is a CLI flag, not a config section. Workspace admin edits existing `workspaces` entries only.
+- **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
+- See [`docs/web-ui.md`](docs/web-ui.md) for the API, threat model, build flow, and verification evidence.
+
+## 0.1 What Was New in 0.5.0
 
 - **Desktop Handoff (partial)**: six tools — `agent_desktop_status`, `agent_native_session_create`, `agent_native_session_set_draft`, `agent_native_session_open`, `agent_native_session_info`, `agent_native_session_handoff`.
 - **Tool counts**: **27 default**, **33 with the Agent or Desktop Handoff enabled**, **39 with both**.
@@ -27,7 +40,7 @@ OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep
 - `desktop_draft` is opt-in (`agents.opencode.desktop.allowComposerDraftLink=true`) and creates a **new draft tab**, not a native session with a title. Full prompt content enters a URL and may be retained by Desktop/OS logging; it is disabled by default.
 - The complete "native session + title + composer content + edit + confirmed open" flow requires an OpenCode upstream API or a Desktop extension. Do not describe it as implemented.
 
-## 0.1 What Was New in 0.4.0
+## 0.2 What Was New in 0.4.0
 
 - **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
 - **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
@@ -40,13 +53,13 @@ OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep
 - **Prompt and native-id boundaries**: prompt text is memory-only and never written to task files, logs, session records, or snapshots. The native `ses_` id is persisted internally but never returned by summaries, info, messages, or task snapshots.
 - **No disk pruning**: `maxTasks` and the 1-hour retention only evict in-memory task records. `<dataDir>/tasks` and `<dataDir>/sessions` are not automatically pruned.
 - **Health capabilities**: base capabilities now include `task.store` and `task.logs`; the enabled Agent adds `agent.opencode`, `agent.tasks`, and `agent.sessions`.
-- **Still not implemented**: Command profiles/tools, artifacts, audit log, event dispatcher, approval UI, SQLite/task DB, Git write, OS sandbox, multiple agents, and TLS/multi-user. Real OpenCode native-session resume and real ChatGPT invocation remain unverified.
+- **At 0.4.0, still not implemented**: Command profiles/tools, artifacts, audit log, event dispatcher, a complete approval UI, SQLite/task DB, Git write, OS sandbox, multiple agents, and TLS/multi-user. Real OpenCode native-session resume and real ChatGPT invocation remain unverified.
 
 ## 1. Architecture at a Glance
 
 ```text
 Your computer
-  ├─ Agent Bridge (local MCP service)
+  ├─ Agent Bridge (local MCP service + optional local Web UI)
   ├─ tunnel-client (started by Agent Bridge)
   └─ OpenCode (optional local coding Agent)
           │
@@ -196,6 +209,8 @@ agb approvals deny apr_<uuid>
 
 Then retry the same operation with `approvalId=apr_<uuid>`. The approval is one-shot and is consumed only when the parameters hash matches. The default TTL is 300 seconds; configure `approvals.ttlSeconds` (30–3600) and `approvals.enabled`.
 
+With `agb start --ui`, the same pending approvals can be reviewed in the local Web UI and approved or denied there. The UI calls the same `ApprovalService`; it does not change the one-shot/TTL/hash rules.
+
 Approvals are stored as plaintext JSON under the Agent Bridge data directory (`<dataDir>/approvals`). They are not encrypted, are not an audit system, and a same-user process — including an unsandboxed Agent — could read or tamper with them. Treat the approval id as a local bearer secret and do not paste it into shared documents.
 
 ## 6. Start
@@ -207,7 +222,7 @@ agb start
 Normal output looks like:
 
 ```text
-Agent Bridge 0.5.0
+Agent Bridge 0.6.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   Tunnel: running
@@ -220,7 +235,12 @@ Press Ctrl+C to stop.
 
 ```powershell
 agb start --local
+agb start --local --ui
 ```
+
+`--ui` adds the local Web UI at `http://127.0.0.1:<port>/ui/#token=…`. The token fragment is consumed once by the browser and removed from the visible URL. Without `--ui`, `/ui` and `/api` return `404`.
+
+The `Tunnel UI` printed above is the tunnel-client's own diagnostic page; it is unrelated to the Agent Bridge `UI` page served by `--ui` on Bridge's own port.
 
 Check status:
 
@@ -341,10 +361,11 @@ the architecture, then list its messages and close it when idle.
 ## 9. Security and Limitations
 
 - The service binds loopback only and validates Host/Origin; the local token is an optional additional shared secret. There is no TLS or multi-user isolation.
+- The Web UI is loopback-only and uses a per-start bearer token in the URL fragment. It must not be exposed through the Tunnel. The token also authorizes workspace registration/permission edits, so treat it as a local config-admin secret. It lives in terminal output and browser `sessionStorage`; it is not an audit or multi-user authorization system.
 - Remote MCP input and workspace content are untrusted. Path validation is not an OS sandbox; TOCTOU and hard-link risks remain.
 - ChangeSets are not database transactions; rollback and startup recovery are best effort. If rollback fails, the journal is left for recovery and `ROLLBACK_FAILED` is returned.
 - File deletion is a soft delete to local trash, not secure erasure. The trash may contain sensitive content and is not automatically purged.
-- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature, audit log, or approval UI. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
+- Local approvals are plaintext, one-shot, and TTL-bound; there is no approval signature or audit log. The v0.6.0 Web UI provides a limited local approval center, not an audit or multi-user console. `filesystem.read`, `git.read`, and `artifact.read` are allow/deny only and cannot use approval.
 - The Agent runs with the current user's permissions and may read files outside the workspace. `plan` restricts OpenCode tools, not OS access. `build` is local code execution.
 - **Tasks and sessions are persisted as plaintext local files.** Task metadata/results/logs may contain model output, file content, or prompt fragments; prompts themselves are not stored. The native `ses_` session id is persisted internally. Same-user processes can read these files. There is no audit log or encryption.
 - Restart recovery marks active tasks `interrupted`; it never retries a task with side effects. `maxTasks`/retention only evict in-memory records; task/session directories are not pruned automatically.
@@ -359,13 +380,14 @@ the architecture, then list its messages and close it when idle.
 Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
-- `bun run lint`: passed, 143 files checked
-- `bun run test`: passed, 44 test files / 433 tests
-- `bun run build`: passed
+- `bun run lint`: passed, 171 files checked
+- `bun run test`: passed, 47 test files / 446 tests
+- `bun run build`: passed (server + `dist/web` Vite bundle)
 - Earlier real OpenCode `plan` and `build` tasks with `opencode-cli 2.4.4` (see [`docs/opencode-adapter.md`](docs/opencode-adapter.md))
 - `agb tunnel install`: downloaded the official `v0.0.22`, SHA-256 verification passed
 - `agb setup` / `agb start --local` / `doctor`: manually verified
 - Desktop Handoff is covered by unit tests plus a real local HTTP integration test with a fake OpenCode service; native create/queue/read/OpenAPI probe and Basic auth are verified.
+- The local Web UI is covered by token/static/RPC integration tests and a manual Chromium smoke test: `/ui` shell/CSP, token gate, approval approve/deny, disabled states, and workspace display. Workspace create/update/delete/reload and live permissions are covered by real local HTTP tests; the browser smoke also created a workspace, changed its permissions, saw the live list update without restart, and removed the registration without deleting files. See [`docs/web-ui.md`](docs/web-ui.md).
 - A real local MCP E2E against OpenCode Desktop 2.4.4 (temporary config/workspace) returned **58/58 checks**: 33 tools, native session created, `resume:false` queue item with `delivery:"queue"`, inbox count 1, no assistant messages after 3 seconds, idempotent replay without a second queue item, prompt text absent from handoff metadata/logs, and test session deleted via the public API. `openInDesktop` was `false` to avoid stealing focus.
 - A real local probe against OpenCode Desktop 2.4.4 returned: server available, `queuedInput: supported`, `composerDraftExistingSession: unsupported`, `desktopOpenConfirmed: unsupported`. The **real Desktop UI** and navigation confirmation are not verified.
 
@@ -392,6 +414,7 @@ Do not mark online paths that have not actually been executed as "connected".
 | [`docs/configuration.md`](docs/configuration.md) | v6 configuration fields, data directory, migration, permissions, approvals |
 | [`docs/mcp-tools.md`](docs/mcp-tools.md) | Inputs/outputs, approval flow, and error codes for the 27/33/39 tools |
 | [`docs/opencode-adapter.md`](docs/opencode-adapter.md) | OpenCode adapter, sessions, mode/approval, and task model |
+| [`docs/web-ui.md`](docs/web-ui.md) | Local Web UI scope, RPC API, security model, build, and verification |
 | [`docs/security.md`](docs/security.md) | Threat model and residual risks |
 | [`docs/architecture.md`](docs/architecture.md) | Architecture, task/session stores, ChangeSet flow, and ADRs |
 | [`docs/roadmap.md`](docs/roadmap.md) | Phase 2–4 plans and verification status |
@@ -404,6 +427,7 @@ Do not mark online paths that have not actually been executed as "connected".
 bun install
 bun src/index.ts setup
 bun src/index.ts start
+bun src/index.ts start --local --ui
 ```
 
 ### Global Commands
@@ -418,7 +442,7 @@ agent-bridge --version
 
 ### Lockfile
 
-`bun.lock` tarball URLs use the public `https://registry.npmjs.org/`. The project-root `.npmrc` only pins the public registry and contains no credentials.
+The project-root `.npmrc` pins the public `https://registry.npmjs.org/` and contains no credentials. `bun.lock` is generated against that registry; if a tarball URL is present, it must use the public registry.
 
 ### Tests
 

@@ -1,12 +1,12 @@
-# Security Model (v0.5.0)
+# Security Model (v0.6.0)
 
-Agent Bridge v0.5.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, can run a local OpenCode Agent, and can hand off native sessions to the running OpenCode Desktop. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, durable task/session files, and non-inference Desktop queue/draft handoff, but **the Agent and Desktop remain local execution surfaces without an OS sandbox**.
+Agent Bridge v0.6.0 reads and writes workspace files, collects bounded context, reads Git information, applies explicit ChangeSets, persists tasks/sessions, can run a local OpenCode Agent, can hand off native sessions to the running OpenCode Desktop, and can serve a limited local Web UI for approvals, monitoring, and workspace registration/permission administration. The service remains restricted to loopback. It provides direct file writes/patches with optional local one-shot approval, file move/delete only through a journaled ChangeSet, durable task/session files, non-inference Desktop queue/draft handoff, and an opt-in local approval/monitoring/workspace-admin UI, but **the Agent, Desktop, and UI remain local surfaces without an OS sandbox**.
 
-This is not a production-grade security design and does not constitute a "completely secure" claim. Path validation is not an operating-system sandbox; TOCTOU remains; there is no TLS, multi-user isolation, audit log, approval UI, or OS sandbox. OpenCode runs with the current user's permissions, and `build` mode can execute file and shell tools.
+This is not a production-grade security design and does not constitute a "completely secure" claim. Path validation is not an operating-system sandbox; TOCTOU remains; there is no TLS, multi-user isolation, audit log, complete approval UI, or OS sandbox. OpenCode runs with the current user's permissions, and `build` mode can execute file and shell tools.
 
 ## 1. Assets and Trust Boundaries
 
-| Asset | v0.5.0 status | Description |
+| Asset | v0.6.0 status | Description |
 | --- | --- | --- |
 | Workspace files | Readable; writable/movable/deletable with separate policies | Core asset; contains source code, configuration, and potentially sensitive content |
 | Workspace directory structure | Enumerable | `workspace_tree` / `file_find` / `file_search` |
@@ -20,6 +20,7 @@ This is not a production-grade security design and does not constitute a "comple
 | Task store | Local plaintext files | `<dataDir>/tasks/<taskId>/{meta.json,events.ndjson,result.json}`; may contain output, model text, tool names, ids, timestamps; no prompt field |
 | Session store | Local plaintext files | `<dataDir>/sessions/<ags_uuid>.json`; contains public id, internal native `ses_` id, title, mode, status |
 | Local token | Optional, environment variable | Shared secret; not multi-user authentication |
+| UI token | In-memory per start; URL fragment | Local UI bearer secret; not multi-user authentication; not logged or persisted |
 | OpenAI runtime key | Plaintext in `config.json` | `start` passes it to `tunnel-client` via the child-process environment; it does not enter logs/health/MCP output and is not passed to the Agent |
 | Model provider credentials | Managed by OpenCode/user environment | The Agent child process inherits the environment needed by the provider |
 | Service version/platform info | Exposed via the health endpoint | Kept minimal |
@@ -54,6 +55,12 @@ Trust assumptions:
 | Output/resource exhaustion | Huge files, directories, diffs, searches, batches, contexts | OOM/timeouts | `maxFileBytes`, `maxOutputBytes`, `maxBatchChanges`, `maxBatchBytes`, `maxContextBytes`, maxLines, maxEntries, maxResults, walk limits, Git timeout | Many small files/requests can still consume CPU/IO; no local rate limiting |
 | Browser/DNS rebinding | A malicious web page requests loopback | Invoke local tools | Host/Origin validation; no CORS; optional token | Host/Origin are not authentication; same-machine processes can forge them |
 | Local token leakage | The token appears in scripts/logs/screenshots | Unauthorized local invocation | Token is not in configuration/logs/health output; errors do not echo it; constant-time comparison | Environment variables are visible to same-user processes; a shared secret cannot be attributed |
+| UI token leakage / drive-by request | A malicious page or local process obtains the UI URL/token | Approve/deny local approvals, read task/session data, or edit workspace registration/permissions | Per-start token, URL fragment consumed once, `sessionStorage`, Host/Origin validation, no CORS, JSON-only RPC, custom header | Same-user processes/browser extensions can read terminal output or sessionStorage; the token is a config-admin bearer secret, not identity or audit |
+| UI workspace privilege escalation | A party with the UI token widens workspace permissions or registers a directory | Grant file/Agent/desktop access to a new path, then invoke MCP/Agent operations | Token is per-start and loopback-only; v6 schema validation; delete/path changes require idle workspace; changes apply only to subsequent operations | A same-user process can read the token/config; there is no multi-user authorization/audit; an already-running task keeps its old grant |
+| UI workspace path disclosure | The admin page displays an absolute configured path | Leak local directory structure to a viewer of the local UI | Path appears only in token-protected workspace-admin RPC, never in MCP/health/logs/Tunnel output; browser URL contains no path | Shoulder surfing/screen sharing and same-user process access remain; the path is not a secret in the same-user threat model |
+| UI approval CSRF | A malicious web page attempts a cross-origin POST | Approve a pending destructive operation | No CORS, Origin validation, required custom token header, `application/json` body, no GET mutations | Browser/extension compromise or same-user process can still act; no audit trail |
+| UI content injection | Task output/log text contains HTML/script | Execute script in the local UI | React text rendering, no `dangerouslySetInnerHTML`, CSP `script-src 'self'`; no external assets | A compromised local bundle or browser extension is outside this control |
+| UI static traversal | Request `/ui/../...` or encoded separators | Read files outside `dist/web` | Decode once, reject control chars/backslashes/`..`, containment check, reject symlinks, realpath check | TOCTOU on build assets; the build directory is local and trusted |
 | Malicious workspace content | A file contains prompt injection | Induces the Agent to read/send sensitive content or perform operations | `plan` by default; `agent.plan`/`agent.build` denied by default; only final text/tool names returned; context is data | The model may still be injected; `build` can execute shell commands; no content classification/DLP |
 | Agent over-authorization | Configuring `mode=build` or `agent.build=allow` | OpenCode modifies files, executes shell commands | Explicit policy; optional approval; plan default; documented warnings | Non-interactive `run` auto-approves tools; approval authorizes the task, not each tool; no OS sandbox |
 | Agent approval bypass | Reusing an approval with a different prompt/mode | Run unintended build task | Hash binds workspace/agent/mode/prompt; one-shot/TTL | Same-user approval-store tampering; no signature; no audit |
@@ -201,7 +208,7 @@ Therefore: **path validation is not a complete isolation boundary**. Genuine hig
 - ChangeSet approvals bind the canonical ordered set (`fs.changeset`) and cover nested writes/patches without double consumption; Agent approvals bind workspace/agent/mode/prompt. Changing parameters changes the hash and invalidates the approval.
 - TTL is `approvals.ttlSeconds` (default 300, 30–3600). There is no "approve once, allow forever" mode.
 - `approvals.enabled=false` disables ChangeSet approval creation (`APPROVAL_DISABLED`); direct writes/patches and Agent tasks that require approval fail with `APPROVAL_REQUIRED` because local approvals are unavailable.
-- There is no approval signature, audit log, approval UI, user attribution, or remote approval API. The local CLI is the only approval interface.
+- There is no approval signature, audit log, user attribution, or remote approval API. The local CLI and the opt-in loopback UI are the only approval interfaces; the UI calls the same one-shot service and is not an audit system.
 
 ## 8. Read-Only Git Hardening
 
@@ -304,6 +311,23 @@ Still unresolved:
 - No local TLS; a high-privilege process on the same machine can read loopback traffic.
 - No local rate limiting, audit logs, multi-user isolation, or OS sandbox.
 
+### 10.1 Local Web UI
+
+- `agent-bridge start --ui` adds `/ui/*` and `/api/rpc` on the same loopback server. Without the flag, both return 404.
+- The UI uses a per-start token generated from 32 random bytes. The token is printed only in the `/ui/#token=...` startup URL, stored by the browser in `sessionStorage`, and removed from the visible URL immediately.
+- Every `/api/rpc` request requires `X-Agent-Bridge-UI-Token`; comparison uses `crypto.timingSafeEqual`. The token is not written to config, logs, `/health`, or MCP responses.
+- `/ui` and `/api` reuse Host and Origin validation. No CORS headers are added.
+- RPC accepts only `POST` + `application/json` with a 64 KiB body limit. Form/text bodies are rejected; there is no GET-based data access.
+- Responses set a restrictive CSP (`default-src 'self'`, no inline scripts, no external assets), `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and no-store caching.
+- The browser URL never contains approval/task/session ids; ids stay in the JSON body. RPC failure logs contain only the operation name, status, and safe error code, never ids or parameters.
+- Approval mutations call the existing `ApprovalService`; one-shot, TTL, and paramsHash rules are unchanged. Approve/deny is blocked when `approvals.enabled=false`.
+- Workspace administration loads the on-disk v6 config, validates through `parseConfig`, saves atomically, then calls `WorkspaceManager.applyConfig()` so new operations see the new workspace/path/name/permissions without a restart. The token therefore also authorizes local workspace config writes.
+- Workspace admin responses include the configured absolute path for editing. This is limited to the token-protected local UI; it must never be added to MCP summaries, `/health`, logs, or Tunnel payloads. The safe `workspaces.list` RPC still uses basename labels only.
+- Workspace deletion removes the registration only and never deletes files. Delete and path changes are refused while the workspace has active tasks or non-closed sessions. A task already running keeps its captured root/permissions until it finishes; the UI does not claim live revocation of in-flight work.
+- External `config.json` edits are not watched; `workspaces.reload` applies them after the same busy guards. Other config sections remain startup-only.
+- The UI is **not** an audit system, does not attribute approvals, has no multi-user authorization, and does not add TLS. It must not be exposed through the Tunnel.
+- Task output, results, and logs are rendered as plain text and may contain sensitive model output; the UI shows a warning and does not render HTML or Markdown.
+
 ## 11. Secure MCP Tunnel Data Path
 
 ```text
@@ -340,6 +364,7 @@ This must be clear:
 - Secure MCP Tunnel does not support "strict local auth / payload invisible to OpenAI"; if end-to-end confidentiality is required, do not use the Tunnel.
 - The Tunnel's 10 MiB, 120-second, and 600-requests/minute limits are enforced by OpenAI; Bridge has its own body/output/timeout limits.
 - Approval records, task/session files, and trash/journals stay local unless their content is explicitly included in a tool argument/response; they are still plaintext on the local disk. Task/session storage has no automatic retention or secure erasure.
+- The local Web UI is outside the Tunnel data path. It reads the same local services in-process; it must not be exposed through the Tunnel, and doing so would add a second remote surface without TLS/multi-user authentication.
 
 See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
@@ -354,6 +379,10 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 - No claim that the token can resist malicious same-machine processes, malicious administrators, or leaked environment variables.
 - No claim that local HTTP is encrypted; loopback traffic has no TLS.
 - No claim that rate limiting, audit logging, event streaming, or multi-user authorization currently exist.
+- No claim that the local Web UI is an audit system or provides approval attribution, signing, multi-user authorization, or TLS. Its per-start token is a local convenience bearer secret, not identity.
+- No claim that the UI token in terminal output or browser `sessionStorage` is safe from a same-user process, malicious browser extension, or shoulder surfing.
+- No claim that UI workspace permission edits are audited, attributed, or revoke already-running tasks; they apply to subsequent operations through the shared `WorkspaceManager`.
+- No claim that the workspace-admin absolute path is secret; it is shown in the local token-protected UI and the same-user threat model already exposes `config.json`.
 - No claim that ChangeSets are database transactions or that rollback/recovery always succeed.
 - No claim that file deletion is secure erasure; it is a soft delete to local trash.
 - No claim that approval records are encrypted, signed, tamper-proof, or audited; they are plaintext local JSON.
@@ -375,14 +404,14 @@ See [`tunnel-setup.md`](tunnel-setup.md) for details.
 
 ## 13. Capabilities That Still Need Work
 
-v0.5.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task/session/handoff persistence, task logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, basic environment scrubbing, and partial Desktop Handoff. Still needed:
+v0.6.0 has implemented local direct file/ChangeSet/Agent approvals, a limited local Web UI for approvals, read-only monitoring, and workspace registration/permission administration, ChangeSet journaling/soft delete, batch reads, workspace context/status, Git ref reads, file-backed task/session/handoff persistence, task logs/results/list/cancel and restart recovery, Bridge sessions with one active task, asynchronous execution, cancellation, timeout, output limits, process-tree termination, basic environment scrubbing, and partial Desktop Handoff. Still needed:
 
 - **Task/session retention**: an explicit disk pruning/retention policy, quotas, secure deletion, and operational guidance. No SQLite is required by the current design; a database remains unimplemented.
 - **Task event stream**: progress/event interfaces beyond polling/log pagination; recoverable queries after client disconnection.
 - **Native session verification**: a real OpenCode `--session` resume test, plus clear behavior for versions that change the native contract.
 - **Command security**: command profiles with fixed executable/argument contracts, environment allowlists, process-tree/log capture, and explicit policy; arbitrary command must remain denied. No command tool exists today.
 - **Artifact security**: separate read/upload permissions, size/type controls, and an explicit data path. No artifact tool exists today.
-- **Approval hardening**: signed/tamper-evident records, UI, audit trail, attribution, and safer local storage.
+- **Approval hardening**: signed/tamper-evident records, a complete approval UI with attribution and audit trail, and safer local storage. v0.6.0 provides only a limited local approve/deny UI; it does not provide attribution, audit, or tamper evidence.
 - **Git write security**: stage/commit permissions are reserved; any future Git write requires a separate threat model and must not enable push/force/reset/clean.
 - **Auditing**: record who requested what and when, without logging tokens/runtime keys/full sensitive content. Current task logs are not an audit log.
 - **Isolation enhancements**: evaluate OS sandbox, low-privilege account, file-handle-level open, hard-link/reparse-point checks, and TOCTOU mitigations.
@@ -403,7 +432,7 @@ v0.5.0 has implemented local direct file/ChangeSet/Agent approvals, ChangeSet jo
 
 - If token leakage is suspected: immediately change `AGENT_BRIDGE_HTTP_TOKEN` and restart Bridge; inspect local processes and shell history.
 - If runtime key leakage is suspected: revoke/rotate the key in the OpenAI Platform and inspect tunnel and account activity; do not look for the key in the repository or logs.
-- If an approval id leaks: deny/consume the pending request locally, inspect the approval store, and rotate the operation parameters if needed.
+- If an approval id or the UI URL/token leaks: deny/consume the pending request locally, restart Bridge to rotate the UI token, inspect the approval store, and rotate the operation parameters if needed.
 - If task/session data may contain leaked secrets: treat `<dataDir>/tasks` and `<dataDir>/sessions` as sensitive, stop sharing logs/results, rotate the exposed credentials, and decide on manual retention with the user. Bridge does not encrypt or auto-purge these files.
 - If a ChangeSet fails with `ROLLBACK_FAILED`: stop making changes in the workspace, inspect `<dataDir>/changesets`, and let startup recovery run; restore from backups/trash or version control as needed.
 - Do not use `tunnel-client --log.http-raw-unsafe`; it logs raw HTTP, which may contain PII, Authorization headers, tokens, file contents, and complete MCP payloads.

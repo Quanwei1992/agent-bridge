@@ -1,6 +1,6 @@
 {
   "name": "agent-bridge",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Local-first MCP bridge for agent tools",
   "private": true,
   "type": "module",
@@ -19,10 +19,14 @@
   ],
   "scripts": {
     "dev": "bun --watch src/index.ts start",
-    "build": "tsc -p tsconfig.build.json",
+    "dev:ui": "bun --watch src/index.ts start --ui",
+    "dev:web": "vite build --watch --config web/vite.config.ts",
+    "build": "bun run build:server && bun run build:web",
+    "build:server": "tsc -p tsconfig.build.json",
+    "build:web": "vite build --config web/vite.config.ts",
     "link": "bun run build && npm link",
     "start": "node dist/index.js start",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p web/tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome check .",
@@ -42,7 +46,13 @@
     "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^22.19.0",
     "@types/picomatch": "^4.0.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   }
 }

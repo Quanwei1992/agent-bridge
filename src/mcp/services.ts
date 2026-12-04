@@ -14,6 +14,7 @@ import { ChangeSetService } from "../services/filesystem/change-set.js";
 import { FileChangeSetPolicy } from "../services/filesystem/change-set-policy.js";
 import { FileService } from "../services/filesystem/file-service.js";
 import { GitService } from "../services/git/git-service.js";
+import { WorkspaceAdminService } from "../services/workspace/workspace-admin.js";
 import { WorkspaceStatusService } from "../services/workspace/workspace-status.js";
 import { SessionService } from "../sessions/service.js";
 import type { Logger } from "../shared/logger.js";
@@ -32,8 +33,10 @@ export interface BridgeServices {
   readonly sessionService?: SessionService;
   readonly desktopHandoffService?: DesktopHandoffService;
   readonly approvalService: ApprovalService;
+  readonly approvalsEnabled: boolean;
   readonly changeSetService: ChangeSetService;
   readonly workspaceStatusService: WorkspaceStatusService;
+  readonly workspaceAdminService: WorkspaceAdminService;
   readonly contextService: ContextService;
   readonly health: HealthService;
   readonly logger?: Logger;
@@ -138,6 +141,13 @@ export function createBridgeServices(
     workspaceManager,
     taskManager,
   });
+  const workspaceAdminService = new WorkspaceAdminService({
+    dataDir,
+    workspaceManager,
+    taskManager,
+    ...(sessionService === undefined ? {} : { sessionService }),
+    logger,
+  });
   const contextService = new ContextService({
     workspaceManager,
     fileService,
@@ -171,8 +181,10 @@ export function createBridgeServices(
     ...(sessionService === undefined ? {} : { sessionService }),
     ...(desktopHandoffService === undefined ? {} : { desktopHandoffService }),
     approvalService,
+    approvalsEnabled: config.approvals.enabled,
     changeSetService,
     workspaceStatusService,
+    workspaceAdminService,
     contextService,
     health,
     logger,

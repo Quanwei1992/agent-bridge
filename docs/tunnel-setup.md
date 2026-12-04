@@ -120,14 +120,15 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.4.0
+Agent Bridge 0.6.0
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
+  UI:     http://127.0.0.1:8765/ui/#token=...   # only with --ui
   Tunnel: running (tunnel-client running)
   Tunnel UI: http://127.0.0.1:<random port>/ui
 ```
 
-`Tunnel UI` is the local management interface of `tunnel-client` and binds to loopback only. The port is assigned randomly on each start by `--health.listen-addr 127.0.0.1:0`, and Bridge reads it via `--health.url-file` before printing it. The UI shows control-plane poll status, logs, and metrics; `Tunnel: running` only means the child process is alive, not that the control plane is connected.
+`Tunnel UI` is the local management interface of `tunnel-client` and binds to loopback only. The port is assigned randomly on each start by `--health.listen-addr 127.0.0.1:0`, and Bridge reads it via `--health.url-file` before printing it. The UI shows control-plane poll status, logs, and metrics; `Tunnel: running` only means the child process is alive, not that the control plane is connected. The Agent Bridge `UI:` line is a different local page served by Bridge on its own port; it is not the tunnel-client UI and must not be exposed through the Tunnel.
 
 Health states:
 
@@ -165,6 +166,8 @@ When using the Tunnel, the following content passes through OpenAI:
 - Task/session ids and tool parameters/errors
 
 Task logs/results are persisted locally and may contain model output, file content, or prompt fragments; the prompt itself is not persisted by Bridge. When the Agent is enabled, prompts and the content OpenCode reads/sends are also sent to the configured model provider. Local approval records, task/session files, ChangeSet journals/backups, and trash stay on the local disk unless their content is explicitly included in a tool argument/response.
+
+The local Web UI is **outside** this data path. `tunnel-client` is configured for `/mcp`; `/ui` and `/api` are loopback-only and must not be exposed through the Tunnel. The UI token is not a tunnel credential.
 
 ## 5. Limits
 

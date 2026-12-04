@@ -1,6 +1,6 @@
-# Architecture (v0.5.0)
+# Architecture (v0.6.0)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.5.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, plus the first **partial** Desktop Handoff slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
+This document describes the structures and decisions **implemented in Agent Bridge 0.6.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, and a limited **local Web UI** slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
 
 Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.4 does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked.
 
@@ -47,16 +47,31 @@ Local Streamable HTTP MCP service
             opencode CLI (plan / build)
 ```
 
+The optional local UI is a second, loopback-only surface on the same process:
+
+```text
+Browser (local)
+   │  GET /ui/* (static Vite build)
+   │  POST /api/rpc (JSON + per-start UI token)
+   ▼
+src/ui routes ── Host/Origin + token + body limits
+   │
+   └─ BridgeServices (ApprovalService, TaskManager, SessionService,
+                      WorkspaceStatusService, HealthService, AgentRegistry)
+```
+
+The UI never goes through `/mcp`, never reaches the Tunnel, and does not add MCP tools. It is disabled unless `start --ui` is used.
+
 Goals:
 
 - Let remote clients read files, collect bounded project context, inspect read-only Git, and apply explicitly described file changes within user-authorized workspaces.
 - Make destructive file changes explicit: separate file permissions, preflight, expected hashes, approvals where configured, a journal, backups, soft delete, and best-effort rollback.
-- Keep local approvals local: a file-backed CLI flow, never an MCP tool.
+- Keep local approvals local: a file-backed CLI and optional local Web UI flow, never an MCP tool.
 - Keep Agent execution explicit: plan/build policy per workspace, optional local approval for build, process-tree cleanup, environment scrubbing, and output limits.
 - Persist task metadata/events/results and Bridge sessions as local files, so task history and session metadata survive restart without introducing a database.
 - Preserve stateless MCP, loopback binding, Host/Origin/token protections, and testability.
 
-Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, approval UI, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox.
+Non-goals (remaining Phase 2–4): SQLite/task database, task event streams, disk pruning/retention policy, Command profiles/tools, multiple Agents, Git write/stage/commit tools, artifact read/upload tools, audit/event infrastructure, a complete approval UI with attribution/signing, automatic Tunnel restart/full crash recovery, TLS, multi-user isolation, and Agent OS sandbox. The v0.6.0 UI is a limited local slice.
 
 ## 2. Component Flow
 
@@ -83,10 +98,12 @@ CLI start
   │    ├─ DesktopHandoffService(<dataDir>/handoffs)   # only when Desktop enabled
   │    │    └─ OpenCodeServerClient → official Desktop service discovery
   │    ├─ WorkspaceStatusService(workspaceManager, taskManager)
+  │    ├─ WorkspaceAdminService(dataDir, workspaceManager, taskManager, sessionService)
   │    ├─ ContextService(workspaceManager, fileService, gitService, security, metadata)
   │    └─ HealthService(config)
   │
   └─ startBridgeServer({ config, services })
+       ├─ when --ui: assertUiAssets(dist/web), create a per-start UI token
        ├─ changeSetService.recoverPendingChangesets()
        │    └─ scan <dataDir>/changesets; roll back/clean only validated transactions
        ├─ taskManager.initialize()
@@ -97,10 +114,14 @@ CLI start
        │    └─ probe the running Desktop service; no auto open/execute
        ├─ createBridgeMcpHandler(services)
        ├─ node:http server (loopback)
-       └─ per request → new McpServer → register 27 tools, or 33 with sessions
+       ├─ /mcp → new McpServer per request (27/33/39 tools)
+       ├─ /ui/* → static Vite build (Host/Origin checked)
+       └─ /api/rpc → token + JSON body → in-process services
 ```
 
 Startup recovery failures are logged by category and do not prevent the HTTP server from starting. Task recovery runs before session reconciliation so a session can observe the recovered `interrupted` status.
+
+The UI token is generated after service construction and before recovery/listen; the URL is constructed once the port is known. The token is only returned in the `RunningBridgeServer` handle and printed by `start`. It is never written to the logger.
 
 ### 2.2 Tool Invocation
 
@@ -266,6 +287,34 @@ workspace_context
 
 `workspace_context` does **not** traverse the repository tree and does **not** recursively scan child directories for `AGENTS.md`. It only checks the fixed instruction/README names along the target ancestry, plus explicit files. Content is returned as data, not instructions.
 
+### 2.9 Local Web UI Flow
+
+```text
+GET /ui/ (browser)
+  │
+  ├─ Host/Origin validation
+  ├─ serve dist/web/index.html or a hashed asset
+  ├─ CSP + X-Frame-Options + Referrer-Policy + no-store
+  └─ React app reads #token once → sessionStorage → replaces URL
+
+POST /api/rpc
+  │
+  ├─ Host/Origin validation
+  ├─ X-Agent-Bridge-UI-Token constant-time check
+  ├─ application/json + 64 KiB body limit
+  ├─ allowlisted op + strict parameters
+  └─ in-process service call
+       ├─ ApprovalService (approve/deny only; one-shot rules unchanged)
+       ├─ TaskManager (list/get/logs/result; no cancel)
+       ├─ SessionService (list/get/messages; no prompt/close)
+       ├─ WorkspaceStatusService (live availability/permissions)
+       ├─ WorkspaceAdminService (create/update/delete/reload config)
+       │    └─ loadConfigFile → parseConfig → saveConfig → WorkspaceManager.applyConfig
+       └─ HealthService (safe snapshot)
+```
+
+The browser URL never contains approval/task/session ids; those stay in the JSON body. For failures, the server logs only the op name, HTTP status, and safe error code. Static assets are anonymous but contain no data. Without `--ui`, the transport falls through to the existing 404 response.
+
 ## 3. Code Structure
 
 It remains a **modular monolith**: single process, single repository, directories organized by responsibility.
@@ -283,10 +332,12 @@ It remains a **modular monolith**: single process, single repository, directorie
 | `src/desktop` | Official OpenCode Desktop discovery, HTTP client, native session adapter, deep links/launcher, handoff metadata store and DesktopHandoffService |
 | `src/services/filesystem` | File tree/read/batch/write/patch/find/search/stat, ChangeSet, journal, shared walker/output budget |
 | `src/services/context` | Bounded AGENTS.md/README/explicit-file context, optional metadata, cursor pagination |
-| `src/services/workspace` | Live workspace status/availability/permission snapshots |
+| `src/services/workspace` | Live workspace status/availability/permission snapshots; local UI workspace config admin with live `applyConfig` |
 | `src/services/git` | Read-only Git status/diff/log/show/branch list; ref/OID validation and Git hardening |
 | `src/services/process` | `runCommand` (Git) and `probeCommand` (doctor) |
 | `src/mcp` | MCP server factory, HTTP transport, shared service construction, task/session/Agent tool registration, result wrapping |
+| `src/ui` | Local Web UI HTTP routes: per-start token, static asset serving, JSON RPC dispatch, CSP/security headers |
+| `web` | Vite + React client; builds to `dist/web`; no external runtime assets |
 | `src/shared` | Errors, safe details, logging, redaction, version constants |
 | `src/tunnel` | Official `tunnel-client` release download/verification, `TunnelSupervisor` start/stop and health state |
 
@@ -304,6 +355,7 @@ Future phases add persistence, command, artifact, audit, and sandbox modules wit
   4. Returns the canonical root and a copy of the v6 permissions.
 - Returns `WORKSPACE_CHANGED` when the root has been moved/replaced/become a link; error messages contain no paths.
 - `WorkspaceStatusService` uses `list()` plus `require()` to report availability and permissions without throwing for a moved root.
+- `applyConfig(config)` replaces the in-memory entries after validating/canonicalizing them. The local UI workspace admin uses it after an atomic config save, so subsequent file/Git/Agent/session calls see the new registration, path, name, and permissions without a restart. `matchesConfig`/`configuredPath` support admin diffing. A running task keeps its captured root/permissions.
 
 ## 5. Path Safety
 
@@ -580,6 +632,8 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - `saveConfig` runs `parseConfig` first, then atomic write: temporary file + rename; directory `0700`, file `0600` (best effort).
 - Strict schema: unknown fields, duplicate workspace ids, invalid permissions, non-loopback desktop URLs, `allowOutsideWorkspace=true`, `command.arbitrary != deny`, and invalid Agent/Tunnel/desktop/approval configuration are all rejected.
 - Environment variable overrides are limited to host/port/log level; `workspace` commands use `loadConfigFile` and do not write environment overrides into the configuration.
+- The local UI workspace admin reads the on-disk v6 config, validates through `parseConfig`, saves atomically, then calls `WorkspaceManager.applyConfig()` so registration/path/name/permission changes apply to subsequent operations without a restart. Other configuration sections remain startup-only.
+- If `config.json` is edited externally while Bridge is running, the UI reports `reloadRequired`; `workspaces.reload` applies the workspace section after busy guards. CLI edits are not watched automatically.
 - `tunnel.runtimeKey` is a plaintext local convenience mode; it does not enter logs/health/MCP output, but the same user can read the configuration.
 - Task/session/handoff storage is data under `<dataDir>`, not configuration sections.
 - `command.*` and `artifact.*` are permission placeholders only; no command/artifact/audit/event tools exist. Task, session, and Desktop Handoff tools are implemented as documented.
@@ -689,7 +743,7 @@ The journal makes failures identifiable and recoverable, but it does not provide
 
 **Rationale**: Static `allow` alone is too coarse for destructive file operations and build execution. Binding approval to exact parameters prevents an approval from being reused for a different change set or prompt. Keeping approvals local avoids exposing an approval-management surface through the remote MCP endpoint.
 
-**Consequences**: Approval records are plaintext and same-user tampering is possible; there is no signature, audit trail, approval UI, or multi-user attribution. `approval` is not a sandbox and does not change OpenCode's own auto-approval behavior.
+**Consequences**: Approval records are plaintext and same-user tampering is possible; there is no signature, audit trail, or multi-user attribution. v0.6.0 adds a limited local UI, but it is not a complete approval console. `approval` is not a sandbox and does not change OpenCode's own auto-approval behavior.
 
 ### ADR-014: OpenCode as the First AgentAdapter
 
@@ -762,6 +816,14 @@ The journal makes failures identifiable and recoverable, but it does not provide
 **Rationale**: The adapter's argument contract is known from `opencode-cli 2.4.4`, but this environment did not execute a real resumable OpenCode session. Claiming verified resume would overstate the evidence.
 
 **Consequences**: Managed sessions are usable as Bridge task grouping and are tested with fake processes and persistence, but real OpenCode continuation may differ by version. Upgrade verification must include a real `--session` resume test before the claim changes.
+
+### ADR-023: Local UI Uses a Same-Process RPC Endpoint, Not MCP
+
+**Decision**: Serve the optional UI from the same loopback HTTP server with `/ui/*` static assets and one `POST /api/rpc` endpoint. Keep all operations in-process, use a per-start token, keep ids in the JSON body, and expose approvals, read-only monitoring, and workspace registration/permission administration in v0.6.0.
+
+**Rationale**: The task queue, sessions, approvals, and workspace snapshot are in-process state; a separate UI process would need IPC or stale file reads. Reusing MCP would require registering approval-management/config-management tools, which the security model explicitly forbids. A small allowlisted RPC keeps the UI surface reviewable and lets browser URLs stay id-free. Applying saved workspace config through `WorkspaceManager.applyConfig()` avoids a restart while keeping every dependent service on one shared manager instance.
+
+**Consequences**: The UI is unavailable unless `start --ui` is used; it must be kept loopback-only and must never be exposed through the Tunnel. It has no audit, multi-user authorization, TLS, or frontend automated tests in this slice. Approval actions still go through the one-shot `ApprovalService`; workspace permission edits go through the v6 schema and never delete files. Already-running tasks keep their captured root/permissions; deletion/path changes require an idle workspace. Other configuration sections remain startup-only. Adding prompts/file editing/task cancellation requires a new threat-model review.
 
 ## 15. Request Lifecycle Examples
 

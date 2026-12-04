@@ -10,6 +10,13 @@ import { resolveConfigHome, type ServiceUrls, serviceUrls } from "../config/inde
 import type { BridgeConfig } from "../config/schema.js";
 import { errorKind, errorMessage } from "../shared/errors.js";
 import { createLogger, type Logger } from "../shared/logger.js";
+import {
+  assertUiAssets,
+  createUiToken,
+  defaultUiAssetDir,
+  handleUiRequest,
+  UI_BASE_PATH,
+} from "../ui/index.js";
 import { createBridgeMcpHandler } from "./server.js";
 import { type BridgeServices, createBridgeServices } from "./services.js";
 
@@ -41,6 +48,14 @@ export interface StartBridgeServerOptions {
    * config so callers such as tests can start a bare Phase 0-style server.
    */
   readonly services?: BridgeServices;
+  /**
+   * Local Web UI. `agent-bridge start` enables it by default (`--no-ui` turns
+   * it off); tests may pass a temporary asset directory.
+   */
+  readonly ui?: {
+    readonly enabled: boolean;
+    readonly assetDir?: string;
+  };
 }
 
 function createServices(
@@ -62,6 +77,10 @@ export interface RunningBridgeServer {
   readonly mcpUrl: string;
   readonly healthUrl: string;
   readonly urls: ServiceUrls;
+  /** Present only when the Web UI is enabled; includes a per-start token fragment. */
+  readonly uiUrl?: string;
+  /** Test/diagnostic handle for the per-start token. Never log this value. */
+  readonly uiToken?: string;
   close(): Promise<void>;
 }
 
@@ -185,6 +204,15 @@ export async function startBridgeServer(
       ? createServices(config, logger, env, options.dataDir)
       : { ...options.services, logger: options.services.logger ?? logger };
 
+  const ui =
+    options.ui?.enabled === true
+      ? (() => {
+          const assetDir = options.ui.assetDir ?? defaultUiAssetDir();
+          assertUiAssets(assetDir);
+          return { assetDir, token: createUiToken() };
+        })()
+      : undefined;
+
   try {
     const recovery = await services.changeSetService.recoverPendingChangesets();
     if (recovery.failed.length > 0) {
@@ -277,6 +305,24 @@ export async function startBridgeServer(
       return;
     }
 
+    if (
+      ui !== undefined &&
+      (path === UI_BASE_PATH ||
+        path.startsWith(`${UI_BASE_PATH}/`) ||
+        path === "/api" ||
+        path.startsWith("/api/"))
+    ) {
+      if (!validateHost(req, res)) return;
+      if (!validateOrigin(req, res)) return;
+      await handleUiRequest(req, res, path, {
+        services,
+        token: ui.token,
+        assetDir: ui.assetDir,
+        logger,
+      });
+      return;
+    }
+
     sendJson(res, 404, { error: "not_found", message: "Not found." });
   }
 
@@ -331,7 +377,13 @@ export async function startBridgeServer(
     logger.error("server error", { error: error.message });
   });
 
-  logger.info("server started", { host, port, mcp: urls.mcp, health: urls.health });
+  logger.info("server started", {
+    host,
+    port,
+    mcp: urls.mcp,
+    health: urls.health,
+    ui: ui !== undefined,
+  });
 
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
@@ -377,6 +429,12 @@ export async function startBridgeServer(
     mcpUrl: urls.mcp,
     healthUrl: urls.health,
     urls,
+    ...(ui === undefined
+      ? {}
+      : {
+          uiUrl: `${urls.base}${UI_BASE_PATH}/#token=${encodeURIComponent(ui.token)}`,
+          uiToken: ui.token,
+        }),
     close,
   };
 }

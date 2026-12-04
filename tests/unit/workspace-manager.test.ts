@@ -217,6 +217,35 @@ describe("WorkspaceManager require", () => {
     }
   });
 
+  it("applies a new config snapshot without a process restart", async () => {
+    const parent = makeTempRoot();
+    const firstRoot = makeWorkspaceDirectory(parent, "first");
+    const secondRoot = makeWorkspaceDirectory(parent, "second");
+    const manager = new WorkspaceManager(configFor([{ id: "first", path: firstRoot }]));
+
+    expect(manager.list().map((workspace) => workspace.id)).toEqual(["first"]);
+
+    manager.applyConfig(
+      configFor([
+        {
+          id: "second",
+          name: "Second",
+          path: secondRoot,
+          permissions: workspacePermissions({ filesystem: { write: "allow" } }),
+        },
+      ]),
+    );
+
+    expect(manager.list().map((workspace) => workspace.id)).toEqual(["second"]);
+    await expect(manager.require("first")).rejects.toMatchObject({
+      code: "WORKSPACE_NOT_FOUND",
+    });
+    const second = await manager.require("second");
+    expect(second.root).toBe(realpathSync.native(secondRoot));
+    expect(second.name).toBe("Second");
+    expect(second.permissions.filesystem.write).toBe("allow");
+  });
+
   it("does not expose the configured path in error messages", async () => {
     const parent = makeTempRoot();
     const missing = join(parent, "missing");

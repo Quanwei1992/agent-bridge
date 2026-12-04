@@ -1,4 +1,4 @@
-# Configuration (v0.5.0 / v6)
+# Configuration (v0.6.0 / v6)
 
 The current configuration is a strictly validated JSON file with `version: 6`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. v6 adds `agents.opencode.desktop` and a workspace `desktop` permission group. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
@@ -218,6 +218,8 @@ The default list covers the default bind address. Do not add public domains to "
 - Manual configuration is not canonicalized automatically; `WorkspaceManager` runs `realpath` at construction. If the path is not absolute, does not exist, is not a directory, or is a filesystem root, the workspace is marked unavailable instead of failing the entire service startup.
 - The same canonical path can only be registered once in the CLI; the schema itself only rejects duplicate ids, not duplicate paths. Manual configuration can contain duplicate paths (with different ids), but this is not recommended.
 - MCP `workspace_list` / `workspace_info` / `workspace_status` / `workspace_context` return only basename labels and no absolute paths; the local CLI `workspace list` prints paths for user confirmation.
+- `agent-bridge start --ui` workspace administration canonicalizes paths, rejects duplicates/filesystem roots, validates the full v6 permission matrix, writes `config.json`, and calls `WorkspaceManager.applyConfig()` so new operations use the change immediately. It displays the configured absolute path only in the token-protected local admin page.
+- UI workspace deletion removes the registration only; files are never deleted. Delete and path changes are blocked while active tasks or non-closed sessions exist. Other configuration sections remain startup-only.
 
 #### `permissions` (v6)
 
@@ -375,6 +377,8 @@ agent-bridge approvals show <apr_id>
 agent-bridge approvals approve <apr_id>
 agent-bridge approvals deny <apr_id>
 ```
+
+With `agent-bridge start --ui`, the local Web UI lists the same records and can approve/deny them; it is not a configuration field and has no audit/attribution. See [`web-ui.md`](web-ui.md).
 
 ### `security`
 
@@ -647,18 +651,19 @@ bun src/index.ts init --force  # Overwrite an existing configuration
 - `saveConfig` uses a same-directory temporary file + rename for atomic writes, and re-runs `parseConfig` validation before writing; the temporary file is created with `0600` and cleaned up on a best-effort basis on failure.
 - `start` automatically enters the `setup` wizard when the configuration is missing and the process is a TTY.
 - `start` is a foreground process; when `tunnel.enabled=true` it starts/stops `tunnel-client` as well. There is no daemon, Windows service, or automatic restart.
-- Configuration is loaded once at startup; changes require a restart. An unexpected exit of `tunnel-client` is not automatically restarted.
+- Configuration is loaded once at startup; changes require a restart, **except workspace registration/permissions edited through the local Web UI**, which are saved to `config.json` and applied immediately to new operations via `WorkspaceManager.applyConfig()`. External workspace config edits can be applied with the UI’s “Reload config” (`workspaces.reload`). An unexpected exit of `tunnel-client` is not automatically restarted.
 
 ## 9. Version and Current Limitations
 
-- Configuration version is `6`; `1` / `2` / `3` / `4` / `5` are only used for in-memory migration. v0.5.0 adds `agents.opencode.desktop` and the workspace `desktop` permission group.
+- Configuration version is `6`; `1` / `2` / `3` / `4` / `5` are only used for in-memory migration. v0.5.0 added `agents.opencode.desktop` and the workspace `desktop` permission group; v0.6.0 adds **no configuration fields**.
+- The local Web UI is enabled per start with `agent-bridge start --ui`; it is not a configuration section and cannot be enabled persistently through `config.json`. See [`web-ui.md`](web-ui.md).
 - `agents.opencode`, local `approvals`, ChangeSet limits, workspace status/context, task persistence, and Bridge sessions are implemented.
 - `git.stage`/`git.commit`, `command.profiles`, and `artifact.read`/`artifact.upload` are permission placeholders. **No Git write/stage/commit, command, artifact, audit, or event tool exists.**
 - There is no `tasks`, `sessions`, `audit`, `events`, or `commandProfiles` configuration section. Task/session data is stored under `<dataDir>`; there is no SQLite or task database.
 - Task/session storage has no disk retention/pruning configuration; `maxTasks` and the 1-hour retention are in-memory only. Task output/logs/results and session records are plaintext and may be sensitive; prompts are not persisted.
 - `tunnel.enabled`, `tunnel.tunnelId`, `tunnel.runtimeKey`, and `tunnel.command` drive the tunnel child process for `start`; `start` does not download `tunnel-client` automatically.
-- There is no configuration hot reload, config validation command, or config export command; `doctor` reports whether the configuration is valid.
+- There is no general configuration hot reload, config validation command, or config export command; `doctor` reports whether the configuration is valid. The Web UI workspace admin is the exception: it applies the workspace section live via `WorkspaceManager.applyConfig()`, while server/tunnel/Agent/approval/security sections remain startup-only.
 - There is no local TLS configuration option; the local link is HTTP.
 - `security` is global, not configured per workspace; workspaces only have `permissions`.
-- Local approvals are plaintext, one-shot, and TTL-bound. There is no approval signature, audit trail, approval UI, or multi-user attribution.
+- Local approvals are plaintext, one-shot, and TTL-bound. There is no approval signature, audit trail, or multi-user attribution. The opt-in local Web UI provides a limited approve/deny view, not a complete approval console.
 - The Agent's `build` mode is not a security boundary; `agent.build=approval` authorizes a task but does not sandbox OpenCode.

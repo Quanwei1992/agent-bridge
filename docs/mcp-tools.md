@@ -1,6 +1,8 @@
-# MCP Tools (v0.5.0)
+# MCP Tools (v0.6.0)
 
-Agent Bridge 0.5.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six Bridge session tools are also registered for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches the server exposes **39 tools**. Tools absent from `tools/list` are not merely denied. There are no MCP resources, prompts, sampling, or elicitation.
+Agent Bridge 0.6.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six Bridge session tools are also registered for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches the server exposes **39 tools**. Tools absent from `tools/list` are not merely denied. There are no MCP resources, prompts, sampling, or elicitation.
+
+The optional local Web UI (`agent-bridge start --ui`) is **not** an MCP tool surface. It uses a separate loopback `/api/rpc` endpoint with a per-start token and exposes approvals, read-only monitoring, and workspace registration/permission administration; see [`web-ui.md`](web-ui.md). Approval and workspace-config management remain absent from MCP.
 
 Desktop Handoff is **partially supported** on OpenCode Desktop 2.4.4: native session creation, inbox queuing without inference, open requests, and bounded native reads work; composer draft write for an existing session and navigation confirmation do not. See section 35.
 
@@ -326,7 +328,7 @@ Output fields:
 | --- | --- | --- |
 | `status` | `"ok"` | Always `ok` at present. |
 | `name` | `"agent-bridge"` | Application name. |
-| `version` | string | Currently `0.5.0`. |
+| `version` | string | Currently `0.6.0`. |
 | `uptimeSeconds` | integer >= 0 | Whole seconds since startup. |
 | `transport` | `"streamable-http"` | Fixed value. |
 | `protocol.modern` | `"2026-07-28"` | Modern protocol version. |
@@ -347,7 +349,7 @@ Example output (Node):
 {
   "status": "ok",
   "name": "agent-bridge",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "uptimeSeconds": 12,
   "transport": "streamable-http",
   "protocol": {
@@ -1851,7 +1853,7 @@ The following capabilities have **no settled names, parameters, or return schema
 | Git stage/commit/write | Not scheduled | Unimplemented; `git.stage`/`git.commit` permissions are reserved. |
 | Approval UI, multi-user/TLS, OS sandbox | Phase 4 | Unimplemented. |
 
-Task, session, and handoff metadata persistence is implemented (file-backed); `task_retry`, session resume/attach/abort, composer-draft injection, and navigation confirmation are not implemented. There are also **no MCP resources or prompts** in v0.5.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources.
+Task, session, and handoff metadata persistence is implemented (file-backed); `task_retry`, session resume/attach/abort, composer-draft injection, and navigation confirmation are not implemented. There are also **no MCP resources or prompts** in v0.6.0. `workspace_context` is a tool that returns bounded data; it does not define MCP resources. The Web UI is a separate local HTTP surface, not an MCP resource/prompt.
 
 ## 38. Client Integration
 

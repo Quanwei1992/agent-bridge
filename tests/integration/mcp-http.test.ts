@@ -8,7 +8,7 @@ import {
   TOKEN_HEADER,
 } from "../../src/mcp/transport.js";
 import { createSilentLogger } from "../../src/shared/logger.js";
-import { CAPABILITIES } from "../../src/shared/version.js";
+import { CAPABILITIES, VERSION } from "../../src/shared/version.js";
 import { httpRequest } from "../helpers/http.js";
 import { cleanupTempDirectories, makeTempDirectory } from "../helpers/temp.js";
 
@@ -152,7 +152,7 @@ async function expectBridgeTools(client: Client): Promise<void> {
   expect(result.structuredContent).toMatchObject({
     status: "ok",
     name: "agent-bridge",
-    version: "0.5.0",
+    version: VERSION,
     transport: "streamable-http",
     protocol: { modern: "2026-07-28", legacy: "stateless" },
     tunnel: { enabled: false, state: "disabled" },
@@ -246,7 +246,7 @@ describe("Streamable HTTP server", () => {
     expect(body).toMatchObject({
       status: "ok",
       name: "agent-bridge",
-      version: "0.5.0",
+      version: VERSION,
       transport: "streamable-http",
       capabilities: CAPABILITIES,
     });

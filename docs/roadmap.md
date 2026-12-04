@@ -1,8 +1,8 @@
 # Roadmap
 
-This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.5.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, and a **partial Desktop Handoff** slice. Phase 2 Command/process work, Phase 3 artifacts, and Phase 4 governance are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
+This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.6.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, and a **limited local Web UI** slice (approvals, monitoring, workspace configuration). Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
 
-**Current status (v0.5.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
+**Current status (v0.6.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is opt-in via `agb start --ui`, loopback-only, and limited to approvals, monitoring, and live workspace registration/permission administration. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
 
 ## 1. Phase 1 v0.3.0: Foundation, ChangeSets, Context, Approvals (Complete)
 
@@ -139,6 +139,51 @@ Not implemented and **not** claimed:
 - real Desktop 2.4.4 UI acceptance;
 - upstream/plugin support for the two gaps.
 
+## 2.6 v0.6.0 Phase 4 Early Slice: Local Web UI (Implemented, Limited)
+
+This slice was inserted ahead of the remaining Phase 2 Command/process work. It is intentionally narrow and must not be described as a completed Phase 4.
+
+### 2.6.1 Implemented
+
+| Capability | Implementation |
+| --- | --- |
+| Embedded UI server | `agb start --ui` serves `/ui/*` and `POST /api/rpc` from the same loopback process/port as MCP; no UI when the flag is absent |
+| React client | Vite + React under `web/`, built to `dist/web`; no CDN, external fonts, or runtime network calls |
+| Per-start token | 32 random bytes, URL fragment, `sessionStorage`, `X-Agent-Bridge-UI-Token`, timing-safe comparison; not in config/logs/health |
+| Browser hardening | Host/Origin validation, no CORS, JSON-only 64 KiB RPC, CSP with no inline scripts, `X-Frame-Options`, `Referrer-Policy`, no-store |
+| Approval center | List/detail/countdown, approve once, deny; reuses `ApprovalService` one-shot/TTL/paramsHash |
+| Monitoring | Health/tunnel/runtime/capabilities, workspaces/permissions, tasks/output/logs/results, sessions/messages |
+| Workspace administration | List/get/create/rename/path change/delete, preset + full v6 permission matrix, `reload`; saves config and applies live via `WorkspaceManager.applyConfig`; delete never deletes files and requires idle tasks/sessions |
+| Data boundaries | No prompts, native `ses_` ids, tokens, or approval/task/session ids in browser URLs or UI logs; absolute path appears only in the token-protected workspace-admin RPC, never MCP/health/Tunnel |
+| Build/tests | `build:web`, `build:server`, split typecheck; token/static/RPC/workspace-admin unit + real HTTP integration tests; manual Chromium smoke |
+
+### 2.6.2 Explicitly Not Implemented
+
+- File browsing/editing, ChangeSets, Git writes
+- Agent prompt submission, session create/close/resume, task cancellation
+- Server/tunnel/Agent/approval configuration editing (workspace registration/permissions are implemented)
+- Audit log, approval attribution/signing, multi-user identity, TLS
+- Tunnel or remote access to `/ui` or `/api`
+- Frontend component/E2E test harness (manual browser verification only)
+- New MCP tools or configuration fields
+
+### 2.6.3 Evidence (2026-12-04)
+
+| Acceptance item | Result | Evidence |
+| --- | --- | --- |
+| UI shell and static assets | ✅ | Real local HTTP tests: `/ui`, `/ui/`, assets, HEAD, 404, encoded traversal rejection |
+| Token/Host/Origin | ✅ | Real HTTP tests: missing/wrong token 401, wrong Host/Origin 403, correct token 200 |
+| Browser hardening | ✅ | CSP, `X-Frame-Options`, no CORS, JSON/body limits, manual Chromium load with no console errors |
+| Approval flow | ✅ | Real HTTP + manual browser: pending → approve → removed from pending; `consume` succeeds; second consume returns `APPROVAL_ALREADY_USED` |
+| Disabled approvals | ✅ | Real HTTP: `approvals.list.enabled=false`; approve returns 409 `APPROVALS_DISABLED` |
+| Workspace admin | ✅ | Real HTTP: create with custom matrix → immediate `workspaces.list`; rename/update; duplicate path 409; invalid read policy 400; external edit → reload; delete leaves files; config persisted |
+| Monitoring pages | ✅ | Workspaces/tasks/sessions API and empty states |
+| Tool/config surface | ✅ | MCP tool count unchanged; configuration remains v6; only workspace registration/permissions are UI-writable |
+| Typecheck/lint/test/build | ✅ | `bun run typecheck`, `bun run lint`, `bun run test`, `bun run build` pass |
+| Real task/session browser data | ⚠️ | Empty states exercised; no real agent task/session execution in this smoke |
+| Active-task delete/path guard | ✅ | `WorkspaceAdminService` unit test with an active task: delete/path change return `WORKSPACE_BUSY`; permission-only update applies |
+| macOS/Linux browser runtime | ⚠️ | Not verified |
+
 ## 3. Phase 2 Remaining: Command and Process Work (Next)
 
 ### 3.1 Goals
@@ -159,7 +204,7 @@ Add a constrained command execution capability and finish the remaining Phase 2 
 
 - Artifact read/upload tools (Phase 3).
 - Git writes (not scheduled).
-- Multi-user/TLS/OS sandbox/approval UI (Phase 4).
+- Multi-user/TLS/OS sandbox and a complete approval UI/audit system (Phase 4; v0.6.0 has only a limited local UI).
 - SQLite unless a later design shows the file store is insufficient.
 - More Agent adapters unless separately designed and tested.
 

@@ -14,7 +14,9 @@ export function createStartCommand(): Command {
   return new Command("start")
     .description("Start the local MCP server and the configured tunnel")
     .option("--local", "start only the local MCP server; do not start tunnel-client")
-    .action(async (options: { local?: boolean }) => {
+    .option("--ui", "serve the local Web UI at /ui (default)")
+    .option("--no-ui", "disable the local Web UI")
+    .action(async (options: { local?: boolean; ui?: boolean }) => {
       let config: BridgeConfig;
       try {
         config = loadConfig({ env: process.env });
@@ -65,6 +67,7 @@ export function createStartCommand(): Command {
           env: process.env,
           logger,
           services,
+          ui: { enabled: options.ui !== false },
         });
       } catch (error) {
         if (isErrnoError(error, "EADDRINUSE")) {
@@ -98,6 +101,9 @@ export function createStartCommand(): Command {
       process.stdout.write(`Agent Bridge ${VERSION}\n`);
       process.stdout.write(`  MCP:    ${running.mcpUrl}\n`);
       process.stdout.write(`  Health: ${running.healthUrl}\n`);
+      if (running.uiUrl !== undefined) {
+        process.stdout.write(`  UI:     ${running.uiUrl}\n`);
+      }
       const tunnelLabel =
         config.tunnel.enabled && options.local !== true
           ? `${tunnel.state}${tunnel.detail !== undefined && tunnel.state !== "running" ? ` (${tunnel.detail})` : ""}`
