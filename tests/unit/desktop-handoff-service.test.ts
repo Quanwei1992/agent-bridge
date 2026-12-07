@@ -58,6 +58,10 @@ class FakeGateway implements DesktopGateway {
     return { id: "project-1", canonical: directory };
   }
 
+  async listProjects() {
+    return [{ id: "project-1", canonical: this.root }];
+  }
+
   async createSession(input: {
     readonly id: string;
     readonly title: string;

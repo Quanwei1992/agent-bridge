@@ -7,7 +7,7 @@ param(
     [string]$TunnelClientVersion = "v0.0.22",
     [string]$NodeLicensePath,
     [string]$TunnelClientLicensePath,
-    [string]$AppVersion = "0.8.0",
+    [string]$AppVersion = "0.8.1",
     [switch]$SkipBuild
 )
 

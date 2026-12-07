@@ -1,10 +1,21 @@
 # Roadmap
 
-This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.8.0** implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, a **limited local Web UI** slice (approvals, monitoring, workspace configuration, first-run Setup), an optional **Windows tray** companion, and a **per-user Windows installer** with bundled Node/tunnel-client/cloudflared. Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
+This document distinguishes **implemented and verified**, **documented but unverified**, and **planned for later phases**. Agent Bridge **v0.8.1** is a Desktop Handoff project-identity patch on **v0.8.0**, which implements the Phase 1 foundation, file-backed task persistence, Bridge-managed sessions, a **partial Desktop Handoff** slice, a **limited local Web UI** slice (approvals, monitoring, workspace configuration, first-run Setup), an optional **Windows tray** companion, and a **per-user Windows installer** with bundled Node/tunnel-client/cloudflared. Phase 2 Command/process work, Phase 3 artifacts, and the remaining Phase 4 governance work are planned; tool names, configuration fields, and APIs are not commitments until the corresponding phase is designed.
 
-**Current status (v0.8.0):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is served by `agb start` by default (`--no-ui` disables), loopback-only, and covers approvals, monitoring, live workspace registration/permission administration, and Setup for Tunnel/Agent/Desktop. Setup changes rebuild services in place without changing the HTTP listener or UI token. The optional Windows tray supervises the headless `--control-stdio` mode, opens the existing UI, and the installer bundles Node, tunnel-client, and its cloudflared companion. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads; composer draft write and navigation confirmation require an upstream/plugin capability.
+**Current status (v0.8.1):** configuration **v6**, **27 default / 33 with the Agent or Desktop Handoff enabled / 39 with both**, file-backed task/session/handoff stores under `<dataDir>`, no SQLite. The local Web UI is served by `agb start` by default (`--no-ui` disables), loopback-only, and covers approvals, monitoring, live workspace registration/permission administration, and Setup for Tunnel/Agent/Desktop. Setup changes rebuild services in place without changing the HTTP listener or UI token. The optional Windows tray supervises the headless `--control-stdio` mode, opens the existing UI, and the installer bundles Node, tunnel-client, and its cloudflared companion. Desktop Handoff supports native session creation, non-inference queueing, open requests, and bounded reads with dynamic project identity resolution; composer draft write and navigation confirmation require an upstream/plugin capability.
 
-## 0.1 v0.8.0 Installer, Setup UI, Live Reload (Implemented, Partially Verified)
+## 0.1 v0.8.1 Desktop Handoff Project Identity Fix (Implemented, Verified)
+
+| Capability | Implementation |
+| --- | --- |
+| Canonical directory identity | Realpath-based normalization of Windows separators, drive-letter case, trailing separators, `\\?\`, `.`/`..`; no name-only project matching |
+| Dynamic project resolution | `/api/location` is advisory; `GET /api/project` supplies the authoritative records; project ids are re-resolved on every handoff |
+| Session creation | Explicit canonical `location.directory`; never the server default or the Desktop's current project |
+| Post-create validation | Re-read `GET /api/session/{id}`; require the session directory to equal the workspace root and `projectID` to map to the workspace root, a Git ancestor (`vcs:"git"`), or a shared-root-commit worktree |
+| Failure behavior | Block the queue write, preserve the created native session id, return path-free structured diagnostics, no second session, no deletion, no automatic location reload/evict |
+| Verification | Unit + real HTTP integration tests with fake OpenCode; real OpenCode Desktop 2.4.5 handoff with a stale location hint and duplicate project records (one inbox item, `executionTriggered:false`, idempotent replay); typecheck/lint/56 files/505 tests/build pass |
+
+## 0.2 v0.8.0 Installer, Setup UI, Live Reload (Implemented, Partially Verified)
 
 | Capability | Implementation |
 | --- | --- |
@@ -142,13 +153,21 @@ Implemented locally and covered by unit/integration tests with a fake OpenCode H
 - non-inference inbox queue (`resume:false`, `delivery:"queue"`);
 - open request via `opencode://session/<id>` with `desktopOpened` always unconfirmed;
 - bounded native result reads, inbox counts, file fallback, idempotency, permissions/approvals;
+- dynamic project identity resolution: the `/api/location` hint is advisory; the created session's directory and `projectID` are validated through `/api/project`, including subdirectory workspaces and Git worktrees, so a `git init`/first commit project-id change no longer breaks handoff;
 - config v6 `agents.opencode.desktop` and workspace `desktop` permissions.
+
+Verified locally against real OpenCode Desktop 2.4.5 on 2026-12-07:
+
+- a Git-initialized workspace with a stale location hint and two project records for the same directory (`projectStale: true`, `projectAmbiguous: true`) created the session in the authoritative root-commit project;
+- exactly one inbox item was queued, `executionTriggered` stayed `false`, and an idempotent replay returned the same handoff/session without a second queue item;
+- when a session is created in an unrelated project or directory, the queue write is blocked with path-free diagnostics and the created native session id is preserved.
 
 Not implemented and **not** claimed:
 
 - writing an existing native session's composer draft;
 - confirming Desktop navigation;
-- real Desktop 2.4.4 UI acceptance;
+- real Desktop UI navigation acceptance (no acknowledgement API);
+- automatic OpenCode location reload/eviction (it can cancel pending permission/form requests);
 - upstream/plugin support for the two gaps.
 
 ## 2.6 v0.6.0 Phase 4 Early Slice: Local Web UI (Implemented, Limited)

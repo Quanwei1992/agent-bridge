@@ -143,6 +143,10 @@ export const desktopStatusOutputSchema = z
         workspaceId: z.string().min(1),
         projectMatched: z.boolean(),
         projectId: z.string().min(1).optional(),
+        projectHintId: z.string().min(1).optional(),
+        projectSource: z.enum(["location", "project-list"]).optional(),
+        projectStale: z.boolean().optional(),
+        projectAmbiguous: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -177,6 +181,7 @@ export const nativeSessionCreateOutputSchema = z
     workspaceId: z.string().min(1),
     title: z.string().min(1).max(200),
     createdAt: z.string().min(1),
+    warnings: z.array(z.string().min(1).max(500)).max(20),
     executionTriggered: z.literal(false),
   })
   .strict();

@@ -91,7 +91,7 @@ export function registerDesktopHandoffTools(server: McpServer, services: BridgeS
     {
       title: "Write Native Session Pending Input",
       description:
-        "Write handoff content to a native OpenCode session without triggering inference. If the session exists, OpenCode 2.4.4 queues the content in the session inbox; it cannot write the composer draft. Without a nativeSessionId, an explicit opt-in may open a new editable Desktop draft.",
+        "Write handoff content to a native OpenCode session without triggering inference. If the session exists, OpenCode 2.4.x queues the content in the session inbox; it cannot write the composer draft. Without a nativeSessionId, an explicit opt-in may open a new editable Desktop draft.",
       inputSchema: nativeSessionSetDraftInputSchema,
       outputSchema: nativeSessionSetDraftOutputSchema,
       annotations: DESKTOP_WRITE_ANNOTATIONS,
@@ -119,7 +119,7 @@ export function registerDesktopHandoffTools(server: McpServer, services: BridgeS
     {
       title: "Open Native Session in Desktop",
       description:
-        "Request that OpenCode Desktop open a native session. Reports navigationRequested separately from desktopOpened; OpenCode 2.4.4 has no public navigation acknowledgement, so desktopOpened is always false/unconfirmed.",
+        "Request that OpenCode Desktop open a native session. Reports navigationRequested separately from desktopOpened; OpenCode 2.4.x has no public navigation acknowledgement, so desktopOpened is always false/unconfirmed.",
       inputSchema: nativeSessionOpenInputSchema,
       outputSchema: nativeSessionOpenOutputSchema,
       annotations: DESKTOP_OPEN_ANNOTATIONS,
@@ -170,7 +170,7 @@ export function registerDesktopHandoffTools(server: McpServer, services: BridgeS
     {
       title: "Handoff to OpenCode Desktop",
       description:
-        "Create/queue a native OpenCode session and optionally request Desktop navigation. Never triggers model inference. The default native_queue strategy uses the session inbox; composer draft writing and navigation confirmation are unavailable in OpenCode 2.4.4.",
+        "Create/queue a native OpenCode session and optionally request Desktop navigation. Never triggers model inference. The default native_queue strategy uses the session inbox; composer draft writing and navigation confirmation are unavailable in OpenCode 2.4.x.",
       inputSchema: nativeSessionHandoffInputSchema,
       outputSchema: nativeSessionHandoffOutputSchema,
       annotations: DESKTOP_WRITE_ANNOTATIONS,

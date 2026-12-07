@@ -1,10 +1,10 @@
-# MCP Tools (v0.8.0)
+# MCP Tools (v0.8.1)
 
-Agent Bridge 0.8.0 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six Bridge session tools are also registered for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches the server exposes **39 tools**. Tools absent from `tools/list` are not merely denied. There are no MCP resources, prompts, sampling, or elicitation.
+Agent Bridge 0.8.1 registers **27 tools by default**: `bridge_health`, 5 workspace tools, 8 file tools, 5 read-only Git tools, 4 Agent tools, and 4 task tools. When `agents.opencode.enabled=true`, six Bridge session tools are also registered for **33 total**. When `agents.opencode.desktop.enabled=true`, six Desktop Handoff tools are registered; with both switches the server exposes **39 tools**. Tools absent from `tools/list` are not merely denied. There are no MCP resources, prompts, sampling, or elicitation.
 
 The local Web UI (served by `agent-bridge start` by default; `--no-ui` disables) is **not** an MCP tool surface. It uses a separate loopback `/api/rpc` endpoint with a per-start token and exposes approvals, read-only monitoring, and workspace registration/permission administration; see [`web-ui.md`](web-ui.md). Approval and workspace-config management remain absent from MCP.
 
-Desktop Handoff is **partially supported** on OpenCode Desktop 2.4.4: native session creation, inbox queuing without inference, open requests, and bounded native reads work; composer draft write for an existing session and navigation confirmation do not. See section 35.
+Desktop Handoff is **partially supported** on OpenCode Desktop 2.4.x (locally verified with 2.4.5 for project identity and inbox queueing): native session creation, inbox queuing without inference, open requests, and bounded native reads work; composer draft write for an existing session and navigation confirmation do not. See section 35.
 
 All path parameters must be **workspace-relative paths**; MCP success/error output from file/Git/context tools must not contain absolute host paths. Agent output replaces known workspace roots, but model-generated content must still be treated as untrusted data.
 
@@ -328,7 +328,7 @@ Output fields:
 | --- | --- | --- |
 | `status` | `"ok"` | Always `ok` at present. |
 | `name` | `"agent-bridge"` | Application name. |
-| `version` | string | Currently `0.8.0`. |
+| `version` | string | Currently `0.8.1`. |
 | `uptimeSeconds` | integer >= 0 | Whole seconds since startup. |
 | `transport` | `"streamable-http"` | Fixed value. |
 | `protocol.modern` | `"2026-07-28"` | Modern protocol version. |
@@ -349,7 +349,7 @@ Example output (Node):
 {
   "status": "ok",
   "name": "agent-bridge",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "uptimeSeconds": 12,
   "transport": "streamable-http",
   "protocol": {
@@ -1888,12 +1888,16 @@ Common result semantics:
 
 - `executionTriggered` is always `false`.
 - `nativeSessionId` is a bearer handle; do not put it in shared docs or URLs.
-- `agent_native_session_open` returns `navigationRequested` and `desktopOpened` separately. `desktopOpened` is `false` on 2.4.4 because no acknowledgement exists.
-- `agent_native_session_set_draft` with an existing session returns `writeMode: "queued_input"` and `draftWritten: false`; OpenCode 2.4.4 has no composer-draft API. The queue can be sent/removed/reordered in Desktop, but not edited in place.
-- `agent_native_session_handoff` defaults to `native_queue` and returns `status: "partially_completed"` when navigation is requested but unconfirmed. The content is not promised to be in the composer.
+- `agent_desktop_status` reports `workspace.projectId` as the newest known project record, `projectSource` (`location` or `project-list`), and `projectHintId` when OpenCode's `/api/location` hint differs. `projectStale`/`projectAmbiguous` explain duplicate records for the same canonical directory; a stale hint is not treated as an error.
+- `agent_native_session_create` and `agent_native_session_handoff` validate the **persisted** session after creation: the session directory must equal the canonical workspace root, and `session.projectID` must resolve through `GET /api/project` to the workspace root or its Git repository root. A parent project root is accepted only when the record reports `vcs: "git"`. A Git worktree is accepted when OpenCode reports the main working tree as the project canonical but the workspace's own root commit equals `session.projectID` (the internal check requires `git.read`). The deterministic session id makes retries reuse the same session.
+- `agent_native_session_open` returns `navigationRequested` and `desktopOpened` separately. `desktopOpened` is `false` on 2.4.x because no acknowledgement exists.
+- `agent_native_session_set_draft` with an existing session returns `writeMode: "queued_input"` and `draftWritten: false`; OpenCode 2.4.x has no composer-draft API. The queue can be sent/removed/reordered in Desktop, but not edited in place.
+- `agent_native_session_handoff` defaults to `native_queue` and returns `status: "partially_completed"` when navigation is requested but unconfirmed. The content is not promised to be in the composer. If OpenCode assigned a project id different from the location hint but the created session still maps to the authorized workspace, the handoff adopts that session, adds a warning, and queues the input exactly once.
 - `agent_native_session_info.status` follows the OpenCode timing fields: a session with creation timing but no `busy` time has never run and is reported as `idle`; `unknown` is used only when the response contains no session timing at all.
 - The `desktop_draft` strategy is opt-in (`allowComposerDraftLink=true`), creates a new draft tab rather than a native session, and puts the full prompt in a deep-link URL; Desktop/OS logging may retain it.
 - File fallback writes `.agent-bridge/handoffs/<handoffId>.md` only when `filesystem.write=allow` and `desktop.draft` permits it. It is a file, not a Desktop draft.
+
+`DESKTOP_WORKSPACE_MISMATCH` and `NATIVE_SESSION_INVALID` diagnostics are path-free. They include `errorCode`, `workspaceId`, `expectedProjectId`, `actualProjectId`, `expectedDirectory`, `actualDirectory`, `nativeSessionId`, `projectResolutionSource`, `actualProjectResolutionSource`, `recoveryAttempted`, `recoveryResult`, `mismatch` (`project` or `directory`), and short directory fingerprints. `expectedDirectory`/`actualDirectory` are redacted to `<workspace>`, `<workspace>` plus a workspace-relative suffix, or `<external>`; the fingerprints allow exact comparison without exposing an absolute host path. The already-created native session is never deleted, and its id is returned so the caller can inspect it.
 
 Common error codes: `DESKTOP_DISABLED`, `DESKTOP_DISCOVERY_FAILED`, `DESKTOP_SERVER_UNAVAILABLE`, `DESKTOP_AUTH_FAILED`, `DESKTOP_VERSION_UNSUPPORTED`, `DESKTOP_PROJECT_NOT_FOUND`, `DESKTOP_WORKSPACE_MISMATCH`, `NATIVE_SESSION_NOT_FOUND`, `NATIVE_SESSION_INVALID`, `NATIVE_SESSION_BUSY`, `DESKTOP_DRAFT_UNSUPPORTED`, `DESKTOP_COMMAND_NOT_FOUND`, `DESKTOP_LAUNCH_FAILED`, `DESKTOP_RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `APPROVAL_REQUIRED`.
 

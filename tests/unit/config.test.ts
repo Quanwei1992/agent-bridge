@@ -479,7 +479,7 @@ describe("config v6 schema", () => {
           command: "C:\\tools\\opencode.exe",
           model: "provider/model",
           mode: "build",
-          timeoutMs: 120_000,
+          timeoutMs: 7_200_000,
           maxOutputBytes: 2_097_152,
           maxConcurrent: 2,
         },
@@ -489,6 +489,7 @@ describe("config v6 schema", () => {
       enabled: true,
       mode: "build",
       model: "provider/model",
+      timeoutMs: 7_200_000,
       maxConcurrent: 2,
     });
 
@@ -497,6 +498,7 @@ describe("config v6 schema", () => {
       { command: "bad\0command" },
       { mode: "execute" },
       { timeoutMs: 9_999 },
+      { timeoutMs: 7_200_001 },
       { maxOutputBytes: 1023 },
       { maxConcurrent: 5 },
       { unexpected: true },

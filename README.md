@@ -4,9 +4,17 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 
 > **One-line flow**: Install Agent Bridge (Windows installer or source) → create a Tunnel and runtime key in the OpenAI Platform → run the installer's local Setup page or `agb setup` → start the service → create a custom MCP server in ChatGPT → use it.
 
-> Current version: **0.8.0**. Adds the **Windows installer**, a **bundled Node/tunnel-client/cloudflared runtime**, and a local **Setup** page that can configure Tunnel, Workspace, OpenCode Agent, and Desktop Handoff from zero and apply them through an in-process service reload without restarting the UI. The **local Web UI** remains a limited Phase 4 early slice: a loopback-only approvals center, health/workspace/task/session monitoring, live workspace registration/permission administration, and first-run setup. The **Desktop Handoff** slice remains partial: OpenCode Desktop 2.4.4 has **no public API for writing an existing session's composer draft or for confirming navigation**. See the limitations below.
+> Current version: **0.8.1**. A patch release on top of 0.8.0 that fixes Desktop Handoff project identity resolution: OpenCode project ids can change after `git init`/the first commit, and the loaded `/api/location` hint can stay stale. Bridge now validates the created session against the canonical workspace root and `GET /api/project` before queueing input. The 0.8.0 feature set (Windows installer, bundled Node/tunnel-client/cloudflared runtime, local Setup, limited local Web UI, partial Desktop Handoff) is described below.
 
-## 0. What Is New in 0.8.0
+## 0. What Is New in 0.8.1
+
+- **Desktop Handoff project identity fix**: OpenCode 2.4.x project ids can change after `git init`/the first commit while `/api/location` keeps a stale loaded project. Bridge treats the location hint as advisory, canonicalizes the workspace root, creates the native session with an explicit canonical `location.directory`, re-reads the session, and validates its directory and `projectID` through `GET /api/project` (including Git subdirectories and worktrees) before queueing input.
+- **Safe failure diagnostics**: a project/directory mismatch blocks the queue write, preserves the created native session id, and returns path-free `expectedProjectId`/`actualProjectId`/`actualDirectory` values (labels plus fingerprints) with `recoveryAttempted`/`recoveryResult`. No second session, no session deletion, and no automatic OpenCode location reload/eviction.
+- **Status transparency**: `agent_desktop_status` reports `projectHintId`, `projectStale`, and `projectAmbiguous` instead of silently presenting a stale project id as authoritative.
+- **Verified locally**: a real OpenCode Desktop 2.4.5 handoff created the session in the root-commit project, queued one inbox item, kept `executionTriggered:false`, and an idempotent replay returned the same handoff/session without a second queue item. Test baseline: 56 files / 505 tests.
+- **No configuration or tool-surface change**: still configuration v6 and 27/33/39 tools. The 0.8.1 installer has not been rebuilt in this working tree; installer evidence below is from 0.8.0.
+
+## 0.1 What Is New in 0.8.0
 
 - **Single Windows installer**: `AgentBridgeSetup-0.8.0-x64.exe` installs per-user under `%LOCALAPPDATA%\Programs\Agent Bridge`, creates a desktop shortcut, and bundles Node 22 and the official `tunnel-client`/`cloudflared`.
 - **Bundled runtime**: the installed app does not require Node.js or a separately installed tunnel-client. The tray detects `<install>\bridge\node.exe`, and the app resolves `<install>\bridge\tunnel-client.exe` before `%APPDATA%\agent-bridge\bin` and PATH.
@@ -17,7 +25,7 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Tool counts and configuration unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**; configuration remains **v6**.
 - The installer and binaries are **unsigned**; there is no code signing, auto-update, Windows service, TLS, or multi-user isolation. See [`docs/installer.md`](docs/installer.md).
 
-## 0.1 What Was New in 0.7.0
+## 0.2 What Was New in 0.7.0
 
 - **Optional Windows tray**: `AgentBridgeTray.exe` runs as a per-user notification-area app and supervises `agent-bridge start --ui --control-stdio`.
 - **Tray menu**: Open UI, status, start, stop, restart, start at login, settings, last error, exit.
@@ -28,7 +36,7 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - At 0.7.0 the tray was unsigned and had no installer; v0.8.0 adds the per-user installer described above.
 - See [`docs/windows-tray.md`](docs/windows-tray.md) for the protocol, security boundaries, build flow, and verification evidence.
 
-## 0.2 What Was New in 0.6.0
+## 0.3 What Was New in 0.6.0
 
 - **Local Web UI**: `agb start` serves `/ui` from the same loopback process and port as `/mcp` and `/health` by default; `--no-ui` disables it.
 - **Approvals center**: pending/approved/denied/expired/used lists, details, TTL countdown, **Approve once** and **Deny**. The existing one-shot/TTL/paramsHash semantics are unchanged.
@@ -41,7 +49,7 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Tool counts unchanged**: **27 default / 33 with the Agent or Desktop Handoff / 39 with both**.
 - See [`docs/web-ui.md`](docs/web-ui.md) for the API, threat model, build flow, and verification evidence.
 
-## 0.3 What Was New in 0.5.0
+## 0.4 What Was New in 0.5.0
 
 - **Desktop Handoff (partial)**: six tools — `agent_desktop_status`, `agent_native_session_create`, `agent_native_session_set_draft`, `agent_native_session_open`, `agent_native_session_info`, `agent_native_session_handoff`.
 - **Tool counts**: **27 default**, **33 with the Agent or Desktop Handoff enabled**, **39 with both**.
@@ -49,20 +57,20 @@ Agent Bridge is a local-first MCP bridge service: it lets ChatGPT access your lo
 - **Official local discovery**: reads `%USERPROFILE%\.local\state\opencode\service.json` (or `XDG_STATE_HOME/opencode/service.json`) and authenticates with HTTP Basic; no isolated `opencode serve` instance is started.
 - **Native session creation**: `POST /api/session` creates a session without model inference. The server-generated `ses_...` id is returned only by Desktop Handoff tools; the existing Bridge `ags_` session boundary is unchanged.
 - **Non-inference pending input**: `POST /api/session/{id}/prompt` with `resume:false` and `delivery:"queue"` writes to the desktop inbox/queue. It does **not** write the composer and does **not** start the model. Queued input can be sent/removed/reordered in Desktop, but not edited in place.
-- **Desktop open**: sends `opencode://session/<ses_id>` to the OpenCode Desktop executable. The result distinguishes `navigationRequested` from `desktopOpened`; 2.4.4 has no public acknowledgement, so `desktopOpened` remains false/unconfirmed.
+- **Desktop open**: sends `opencode://session/<ses_id>` to the OpenCode Desktop executable. The result distinguishes `navigationRequested` from `desktopOpened`; 2.4.x has no public acknowledgement, so `desktopOpened` remains false/unconfirmed.
 - **File fallback**: when a composer draft is unavailable, writes `<workspace>/.agent-bridge/handoffs/<handoffId>.md` only when `filesystem.write=allow` and `desktop.draft` permits it. This is a file, not a Desktop draft.
 - **Bounded native reads**: `agent_native_session_info` returns assistant text (capped/redacted) and tool names, plus inbox counts; it does not return user prompts, tool arguments/output, or absolute paths.
 - **Health**: `bridge_health.desktopHandoff` reports the actual probe result; capability discovery is not based on tool registration.
 
 ### Desktop Handoff limitations
 
-OpenCode Desktop 2.4.4 supports native session creation, inbox queuing, and deep-link navigation, but not composer draft injection or a navigation success callback. Therefore:
+OpenCode Desktop 2.4.x supports native session creation, inbox queuing, and deep-link navigation, but not composer draft injection or a navigation success callback. Therefore:
 
 - `native_queue` is the default and reliable strategy: the session title and native ID exist, the content is queued, and no model inference happens. The content is not in the composer and is not editable in place.
 - `desktop_draft` is opt-in (`agents.opencode.desktop.allowComposerDraftLink=true`) and creates a **new draft tab**, not a native session with a title. Full prompt content enters a URL and may be retained by Desktop/OS logging; it is disabled by default.
 - The complete "native session + title + composer content + edit + confirmed open" flow requires an OpenCode upstream API or a Desktop extension. Do not describe it as implemented.
 
-## 0.4 What Was New in 0.4.0
+## 0.5 What Was New in 0.4.0
 
 - **27 MCP tools by default** (up from 23): adds `task_list`, `task_logs`, `task_result`, and `task_cancel`.
 - **33 tools when `agents.opencode.enabled=true`**: six additional session tools — `agent_session_create`, `agent_session_list`, `agent_session_info`, `agent_session_prompt`, `agent_session_messages`, and `agent_session_close`.
@@ -455,7 +463,7 @@ Verified locally on 2026-12-04 (Windows):
 
 - `bun run typecheck`: passed
 - `bun run lint`: passed, 183 files checked
-- `bun run test`: passed, 53 test files / 474 tests
+- `bun run test`: passed, 56 test files / 505 tests
 - `bun run build`: passed (server + `dist/web` Vite bundle)
 - `dotnet build desktop/windows-tray/AgentBridgeTray.csproj -c Release`: passed, 0 warnings / 0 errors
 - `dotnet vstest` on the built tray tests: passed, 24 tests
@@ -470,6 +478,7 @@ Verified locally on 2026-12-04 (Windows):
 - The local Web UI is covered by token/static/RPC integration tests and a manual Chromium smoke test: `/ui` shell/CSP, token gate, approval approve/deny, disabled states, and workspace display. Workspace create/update/delete/reload and live permissions are covered by real local HTTP tests; the browser smoke also created a workspace, changed its permissions, saw the live list update without restart, and removed the registration without deleting files. See [`docs/web-ui.md`](docs/web-ui.md).
 - A real local MCP E2E against OpenCode Desktop 2.4.4 (temporary config/workspace) returned **58/58 checks**: 33 tools, native session created, `resume:false` queue item with `delivery:"queue"`, inbox count 1, no assistant messages after 3 seconds, idempotent replay without a second queue item, prompt text absent from handoff metadata/logs, and test session deleted via the public API. `openInDesktop` was `false` to avoid stealing focus.
 - A real local probe against OpenCode Desktop 2.4.4 returned: server available, `queuedInput: supported`, `composerDraftExistingSession: unsupported`, `desktopOpenConfirmed: unsupported`. The **real Desktop UI** and navigation confirmation are not verified.
+- A real Handoff against OpenCode Desktop 2.4.5 on 2026-12-07 verified dynamic project identity: the workspace had a stale `/api/location` hint plus two project records for the same canonical directory (pre-Git and root-commit). `agent_desktop_status` reported `projectStale: true` with `projectHintId`; `agent_native_session_handoff` created the session in the root-commit project, queued exactly one inbox item, kept `executionTriggered: false`, and an idempotent replay returned the same handoff/session without a second queue item. The created session's directory and `projectID` were confirmed through the public API.
 
 Tool schema JSON is larger than v0.4.0; the earlier 35 KB target is not met. Feature tools are gated: six Bridge session tools require the Agent, six Desktop Handoff tools require `agents.opencode.desktop.enabled`.
 
@@ -481,8 +490,8 @@ Unverified:
 - Independent security review
 - A real OpenCode build task through the current approval flow (approval is covered by unit/integration tests with a fake process)
 - Real OpenCode native `--session` resume for managed sessions (argument selection is unit-tested; no real resumable session has been exercised)
-- Real OpenCode Desktop 2.4.4 manual UI acceptance of `agent_native_session_open` / visible `agent_native_session_handoff` (the API handoff was exercised locally, but the deep link and visible UI were not; source-verified deep links only)
-- Composer draft write for an existing native session and confirmed Desktop navigation (no public 2.4.4 API)
+- Real OpenCode Desktop 2.4.x manual UI acceptance of `agent_native_session_open` / visible `agent_native_session_handoff` (the API handoff was exercised locally, but the deep link and visible UI were not; source-verified deep links only)
+- Composer draft write for an existing native session and confirmed Desktop navigation (no public 2.4.x API)
 
 Do not mark online paths that have not actually been executed as "connected".
 

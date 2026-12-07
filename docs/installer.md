@@ -2,6 +2,8 @@
 
 **Status: ✅ Locally built and silently installed to a temporary per-user directory; ✅ GitHub Actions built the installer and published the `v0.8.0` GitHub Release on 2026-12-04; ⚠️ clean-Windows VM install, desktop-shortcut/first-run browser smoke, and uninstall data-preservation are still manual.** The installer is a per-user Windows packaging layer; it does not change configuration v6 or the **27 / 33 / 39** MCP tool counts.
 
+> **v0.8.1 note:** the source version and installer defaults are bumped to `0.8.1` for the Desktop Handoff project-identity patch. The build/install evidence in this document is from `0.8.0`; a `0.8.1` installer has **not** been rebuilt or verified in this working tree.
+
 ## 1. Scope
 
 `AgentBridgeSetup-0.8.0-x64.exe` installs under `%LOCALAPPDATA%\Programs\Agent Bridge` without administrator rights and creates:

@@ -126,7 +126,7 @@ Notes:
 `agent-bridge start` prints:
 
 ```text
-Agent Bridge 0.8.0
+Agent Bridge 0.8.1
   MCP:    http://127.0.0.1:8765/mcp
   Health: http://127.0.0.1:8765/health
   UI:     http://127.0.0.1:8765/ui/#token=...   # served by default; --no-ui disables

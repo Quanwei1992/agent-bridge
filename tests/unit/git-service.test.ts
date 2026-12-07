@@ -412,3 +412,44 @@ describe("GitService hardening", () => {
     });
   });
 });
+
+describe("GitService.rootCommit", () => {
+  it("returns the first commit and the same project id for a worktree", async () => {
+    const repo = await createRepo();
+    await writeFile(join(repo.root, "first.txt"), "first\n", "utf8");
+    await commitAll(repo.root, "first");
+    const rootCommit = (await git(repo.root, ["rev-list", "--max-parents=0", "HEAD"])).trim();
+
+    const main = createService(repo.root);
+    expect(await main.service.rootCommit("test")).toBe(rootCommit);
+
+    const worktree = join(repo.parent, "worktree");
+    await git(repo.root, ["worktree", "add", "-b", "check", worktree]);
+    const shared = createService(worktree);
+    expect(await shared.service.rootCommit("test")).toBe(rootCommit);
+  });
+
+  it("returns undefined for a non-repository, a repository without commits, and a nested workspace", async () => {
+    const plain = await makeTempDirectory("agent-bridge-phase1-git-plain-");
+    tempDirectories.push(plain);
+    expect(await createService(plain).service.rootCommit("test")).toBeUndefined();
+
+    const empty = await createRepo();
+    expect(await createService(empty.root).service.rootCommit("test")).toBeUndefined();
+
+    const repo = await createRepo();
+    await writeFile(join(repo.root, "first.txt"), "first\n", "utf8");
+    await commitAll(repo.root, "first");
+    const nested = join(repo.root, "nested");
+    await mkdir(nested);
+    expect(await createService(nested).service.rootCommit("test")).toBeUndefined();
+  });
+
+  it("returns undefined when git.read is denied", async () => {
+    const repo = await createRepo();
+    await writeFile(join(repo.root, "first.txt"), "first\n", "utf8");
+    await commitAll(repo.root, "first");
+    const denied = createService(repo.root, { gitRead: "deny" });
+    expect(await denied.service.rootCommit("test")).toBeUndefined();
+  });
+});

@@ -2,7 +2,7 @@ import type { SessionMode } from "../sessions/types.js";
 
 export const HANDOFF_ID_PATTERN =
   /^hof_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-/** OpenCode Desktop 2.4.4 validates `^ses[A-Za-z0-9._-]+$` (max 256 chars). */
+/** OpenCode Desktop 2.4.x validates `^ses[A-Za-z0-9._-]+$` (max 256 chars). */
 export const NATIVE_SESSION_ID_PATTERN = /^ses[A-Za-z0-9._-]{1,255}$/;
 export const NATIVE_MESSAGE_ID_PATTERN = /^msg_[A-Za-z0-9._-]{1,255}$/;
 export const HANDOFF_TITLE_MAX_LENGTH = 200;
@@ -38,6 +38,9 @@ export interface NativeProjectInfo {
   readonly id: string;
   readonly canonical: string;
   readonly name?: string;
+  readonly vcs?: string;
+  /** OpenCode `time.updated`; used only to detect stale duplicate records. */
+  readonly updatedAt?: number;
 }
 
 export interface NativeSessionTime {
@@ -101,6 +104,8 @@ export interface NativeSessionStatus {
 export interface DesktopGateway {
   probe(): Promise<DesktopProbeResult>;
   resolveProject(directory: string): Promise<NativeProjectInfo | undefined>;
+  /** `GET /api/project`; used to validate the project a session was created in. */
+  listProjects(): Promise<readonly NativeProjectInfo[]>;
   createSession(input: {
     readonly id: string;
     readonly title: string;
@@ -157,6 +162,7 @@ export interface NativeSessionCreateResult {
   readonly workspaceId: string;
   readonly title: string;
   readonly createdAt: string;
+  readonly warnings: readonly string[];
   readonly executionTriggered: false;
 }
 
@@ -226,6 +232,14 @@ export interface DesktopStatusResult {
     readonly workspaceId: string;
     readonly projectMatched: boolean;
     readonly projectId?: string;
+    /** Location hint reported by OpenCode when it differs from `projectId`. */
+    readonly projectHintId?: string;
+    /** Where the reported project id came from. */
+    readonly projectSource?: "location" | "project-list";
+    /** True when OpenCode has several records for this root and this one is older. */
+    readonly projectStale?: boolean;
+    /** True when OpenCode keeps duplicate project records for this root. */
+    readonly projectAmbiguous?: boolean;
   };
   readonly capabilities: DesktopCapabilities;
   readonly strategy: {

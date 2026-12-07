@@ -1,4 +1,4 @@
-# Configuration (v0.8.0 / v6)
+# Configuration (v0.8.1 / v6)
 
 The current configuration is a strictly validated JSON file with `version: 6`, containing `server`, `tunnel`, `agents`, `workspaces`, `security`, `approvals`, and `logging`. v6 adds `agents.opencode.desktop` and a workspace `desktop` permission group. Unknown fields, non-loopback hosts, enabling `allowOutsideWorkspace`, invalid permissions, and similar issues all cause loading to fail.
 
@@ -313,7 +313,7 @@ Notes:
 | `command` | string | `opencode` | 1–4096 characters, no NUL. Must be an executable; on Windows do not point at an npm `.cmd` shim. |
 | `model` | string | `""` | 0–200 characters, no NUL. When empty, OpenCode's own default model is used; the format is determined by OpenCode, for example `provider/model`. |
 | `mode` | `"plan" \| "build"` | `"plan"` | Default mode for `agent_run`; a task may override it with `mode`. `plan` is read-only; `build` is local code execution. |
-| `timeoutMs` | integer | `600000` | 10,000–1,800,000 milliseconds. The process tree is terminated after timeout. |
+| `timeoutMs` | integer | `600000` | 10,000–7,200,000 milliseconds. The process tree is terminated after timeout. |
 | `maxOutputBytes` | integer | `1048576` | 1,024–4,194,304 bytes; final text limit. |
 | `maxConcurrent` | integer | `1` | 1–4; the TaskManager's global limit on running tasks. Additional submissions are queued FIFO, not rejected. |
 
@@ -348,7 +348,7 @@ Desktop Handoff is disabled by default. It connects to the **running** OpenCode 
 | `draftLinkMaxChars` | integer | `4000` | 512–8,000; maximum content for the opt-in deep link. |
 | `openTimeoutMs` | integer | `5000` | 1,000–30,000; launcher spawn timeout. |
 
-Discovery file: `%USERPROFILE%\.local\state\opencode\service.json` or `$XDG_STATE_HOME/opencode/service.json`; it contains a local service URL and password. The password is never logged or returned. Native `ses_...` ids are bearer handles. Composer draft write for an existing session and navigation confirmation are not available in OpenCode Desktop 2.4.4; see [`mcp-tools.md`](mcp-tools.md) section 35.
+Discovery file: `%USERPROFILE%\.local\state\opencode\service.json` or `$XDG_STATE_HOME/opencode/service.json`; it contains a local service URL and password. The password is never logged or returned. Native `ses_...` ids are bearer handles. Composer draft write for an existing session and navigation confirmation are not available in OpenCode Desktop 2.4.x; see [`mcp-tools.md`](mcp-tools.md) section 35. Project ids are resolved per handoff: a stale `/api/location` hint after `git init`/the first commit is not treated as authoritative, and the created session's directory and `projectID` are validated before any queue write.
 
 ### `approvals`
 

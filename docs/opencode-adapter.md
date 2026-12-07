@@ -1,6 +1,6 @@
-# OpenCode Agent Adapter (v0.8.0)
+# OpenCode Agent Adapter (v0.8.1)
 
-This document describes the OpenCode integration in Agent Bridge 0.8.0. The CLI Agent adapter remains implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. v0.5.0 added **partial Desktop Handoff** over the running OpenCode Desktop service. v0.6.0 added a local approvals/monitoring UI, and v0.7.0 adds an optional Windows tray supervisor; neither changes Agent execution. Real OpenCode native `--session` resume, real Desktop UI handoff acceptance, and online Tunnel/ChatGPT are unverified.
+This document describes the OpenCode integration in Agent Bridge 0.8.1. The CLI Agent adapter remains implemented locally and verified with `opencode-cli 2.4.4` for earlier one-off plan/build CLI behavior; per-run mode, approval, task persistence, and session behavior are covered by unit and integration tests with a fake process. v0.5.0 added **partial Desktop Handoff** over the running OpenCode Desktop service. v0.6.0 added a local approvals/monitoring UI, and v0.7.0 adds an optional Windows tray supervisor; neither changes Agent execution. v0.8.1 fixes Desktop Handoff project identity resolution for OpenCode 2.4.x. Real OpenCode native `--session` resume, real Desktop UI handoff acceptance, and online Tunnel/ChatGPT are unverified.
 
 ## 1. Prerequisites
 
@@ -181,7 +181,7 @@ Verification date: 2026-12-03. Environment: Windows, Node 22.19.0, `opencode-cli
 | Session create/prompt/messages/close | ✅ Integration tests with a fake process cover creation, prompt/task, messages, busy rejection, close, and restart persistence |
 | Session native id privacy | ✅ Tests assert `ses_` never appears in summaries/info/messages |
 | Native `--session` argument selection | ✅ Unit tests assert `--session` for managed tasks and `--archived` for one-off tasks |
-| Real Desktop 2.4.4 discovery/probe | ✅ Real local probe: available, `queuedInput: supported`, composer draft/navigation confirmation unsupported |
+| Real Desktop 2.4.4/2.4.5 discovery/probe | ✅ Real local probe: available, `queuedInput: supported`, composer draft/navigation confirmation unsupported |
 | Real Desktop native create/queue/read API | ✅ Full local MCP E2E: 33 tools, native session created, `resume:false` queue item with `delivery:"queue"`, inbox count 1, no assistant messages after 3s, idempotent replay, prompt absent from metadata/logs, session deleted; no model inference |
 | Real Desktop UI handoff / navigation confirmation | ❌ Not executed; source-verified deep link only |
 | Real OpenCode native session resume | ❌ Unverified; no real resumable `--session` run was executed |
@@ -194,12 +194,31 @@ Do not describe the approval integration test as a real OpenCode build verificat
 
 Desktop Handoff is separate from the CLI adapter. It discovers the running OpenCode Desktop background service through `%USERPROFILE%\.local\state\opencode\service.json` (or `XDG_STATE_HOME/opencode/service.json`), uses HTTP Basic auth, and never starts an isolated `opencode serve` instance.
 
-Supported on Desktop 2.4.4:
+Supported on Desktop 2.4.4/2.4.5:
 
-- `POST /api/session` to create a native session with a title; no model inference.
+- `POST /api/session` to create a native session with a title and an explicit `location.directory`; no model inference.
 - `POST /api/session/{id}/prompt` with `resume:false` and `delivery:"queue"` to place content in the session inbox; no model inference.
 - `GET /api/session/{id}`, `/message`, `/inbox` for bounded status/results.
+- `GET /api/project` to resolve the authoritative project record for the created session.
+- `GET /api/location?location[directory]=...` as a project hint only.
 - `opencode://session/<id>` to request navigation.
+
+### Project identity resolution
+
+An OpenCode project id is **not** a stable property of a directory. For a Git repository, OpenCode 2.4.5 derives the id from the root commit; `git init` plus the first commit creates a new project record. The already-loaded `/api/location` cache can keep returning the old record for the exact directory string, while `POST /api/session` at the same directory and `/api/project` use the new one. This was observed live on 2.4.5: the location hint returned the pre-Git project id, every existing session and a newly created session used the root-commit project id, and both records shared the same canonical directory.
+
+Bridge therefore treats project identity as dynamic:
+
+1. Canonicalize the workspace root (Windows separators, drive-letter case, `\\?\` prefix, trailing separators, `realpath` when it exists).
+2. Read the `/api/location` hint and `GET /api/project`, and pick the most specific project root that contains the workspace. A parent project root is accepted only when its record reports `vcs: "git"` (a workspace inside a Git repository or worktree); arbitrary parent folders are rejected. A Git worktree can report the **main working tree** as the project canonical while sharing the repository's root-commit project id; Bridge accepts that case only when the workspace's own root commit equals the project id (an internal read-only `git rev-list --max-parents=0 HEAD` check, requiring `git.read`).
+3. Create the session with `location: { directory: <canonical workspace root> }`. Bridge never relies on the server's default directory or on the project currently visible in Desktop.
+4. Re-read the session with `GET /api/session/{id}` and validate both the session directory (must equal the workspace root) and `session.projectID` (must resolve in the project list to the workspace root or its Git ancestor).
+5. If the created project differs from the pre-creation hint but the authoritative mapping is valid, adopt the created session, queue the input once, and add a warning. Bridge does not create a second session.
+6. If the directory or project is unrelated, block the queue write and return structured, path-free diagnostics (see below). The created native session id is preserved in the error details, and the deterministic session id makes a retry reuse the same session instead of creating another one.
+
+Bridge does not call `/api/location/reload` or the debug location eviction endpoint automatically: they can dispose loaded locations and cancel pending permission/form requests. The stale hint is reported in `agent_desktop_status` as `projectHintId` plus `projectStale`/`projectAmbiguous`, but is not mutated.
+
+Project identity diagnostics on `DESKTOP_WORKSPACE_MISMATCH` (and `NATIVE_SESSION_INVALID` for an existing session) include: `errorCode`, `workspaceId`, `expectedProjectId`, `actualProjectId`, `expectedDirectory`, `actualDirectory`, `nativeSessionId`, `projectResolutionSource`, `actualProjectResolutionSource`, `recoveryAttempted`, `recoveryResult`, `mismatch` (`project` or `directory`), and short directory fingerprints. Because MCP responses must not expose absolute host paths, `expectedDirectory`/`actualDirectory` are redacted to `<workspace>`, `<workspace>` plus a workspace-relative suffix, or `<external>`; the fingerprints allow exact comparison.
 
 Not supported / not public:
 

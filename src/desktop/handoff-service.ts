@@ -18,6 +18,19 @@ import {
   detectDesktopCommand,
   launchDesktopDeepLink,
 } from "./launcher.js";
+import {
+  canonicalizeDesktopPath,
+  compareDesktopPaths,
+  describeDirectoryForDiagnostics,
+  directoryFingerprint,
+  type PathRelation,
+  type ProjectResolution,
+  type ProjectResolutionSource,
+  type ProjectScope,
+  projectRootMatchesScope,
+  projectScope,
+  resolveProjectIdentity,
+} from "./project-identity.js";
 import { capUtf8, sanitizeDesktopText } from "./redact.js";
 import type {
   DesktopCapabilities,
@@ -30,6 +43,7 @@ import type {
   HandoffStore,
   NativeInboxItem,
   NativeMessage,
+  NativeProjectInfo,
   NativeSessionHandoffResult,
   NativeSessionInfo,
   NativeSessionInfoResult,
@@ -63,6 +77,8 @@ export interface DesktopHandoffServiceOptions {
   readonly sensitiveEnvNames?: readonly string[];
   readonly detectDesktop?: (command?: string) => DesktopCommandDetection;
   readonly launch?: (url: string, command: string | undefined) => Promise<{ launched: boolean }>;
+  /** Root commit OID resolver; used only to recognize shared Git worktree projects. */
+  readonly resolveRootCommit?: (workspaceId: string) => Promise<string | undefined>;
 }
 
 interface HandoffRequest {
@@ -83,12 +99,31 @@ interface HandoffAttempt {
   readonly record: HandoffRecord;
 }
 
-function sha256(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
+type RecoveryResult =
+  | "not-needed"
+  | "adopted-created-project"
+  | "project-list-unavailable"
+  | "unresolved";
+
+interface SessionProjectCheck {
+  readonly session: NativeSessionInfo;
+  readonly project?: NativeProjectInfo;
+  readonly projectScope: ProjectScope;
+  readonly directoryScope: PathRelation;
+  readonly expectedDirectory: string;
+  readonly actualDirectory: string;
+  /** True when the match was proven through a shared Git root commit. */
+  readonly worktree: boolean;
+  readonly expectedProjectId: string;
+  readonly expectedProjectSource: ProjectResolutionSource;
+  readonly actualProjectSource: "project-list" | "session";
+  readonly recoveryAttempted: boolean;
+  readonly recoveryResult: RecoveryResult;
+  readonly warnings: readonly string[];
 }
 
-function samePath(left: string, right: string): boolean {
-  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 function invalid(message: string): BridgeError {
@@ -141,7 +176,7 @@ function sessionIsBusy(session: NativeSessionInfo): boolean {
 
 function sessionStatus(session: NativeSessionInfo): "idle" | "busy" | "retry" | "unknown" {
   if (session.outcome !== undefined) return "idle";
-  // OpenCode 2.4.4 omits busy/idle until a session has run; a session with
+  // OpenCode 2.4.x omits busy/idle until a session has run; a session with
   // creation timing and no busy time has never started, so it is idle.
   if (session.time.busy === undefined) {
     return session.time.created === undefined ? "unknown" : "idle";
@@ -165,7 +200,7 @@ function idempotencyHash(key: string | undefined): string | undefined {
 }
 
 function fallbackInstructions(): string {
-  return "OpenCode Desktop 2.4.4 does not expose a public composer-draft API. Open a session in Desktop, paste the handoff content, choose the agent/model, and send it manually.";
+  return "OpenCode 2.4.x does not expose a public composer-draft API. Open a session in Desktop, paste the handoff content, choose the agent/model, and send it manually.";
 }
 
 export class DesktopHandoffService {
@@ -185,6 +220,7 @@ export class DesktopHandoffService {
     url: string,
     command: string | undefined,
   ) => Promise<{ launched: boolean }>;
+  private readonly resolveRootCommit?: (workspaceId: string) => Promise<string | undefined>;
   private probeCache?: DesktopProbeResult;
   private probeAt = 0;
   private readonly rateBuckets = new Map<string, number[]>();
@@ -213,6 +249,7 @@ export class DesktopHandoffService {
           env: this.env,
           sensitiveEnvNames: this.sensitiveEnvNames,
         }));
+    this.resolveRootCommit = options.resolveRootCommit;
   }
 
   async initialize(): Promise<void> {
@@ -299,26 +336,59 @@ export class DesktopHandoffService {
           : "unsupported",
     };
 
-    let workspace: { workspaceId: string; projectMatched: boolean; projectId?: string } | undefined;
+    let workspace: DesktopStatusResult["workspace"];
+    let identityWarning: string | undefined;
     if (workspaceId !== undefined) {
       try {
         const resolved = await this.workspaceManager.require(workspaceId);
-        const project = await this.gateway.resolveProject(resolved.root);
+        const [hint, projects] = await Promise.all([
+          this.gateway.resolveProject(resolved.root),
+          this.listProjectsBestEffort(),
+        ]);
+        const resolution = await this.resolveProjectFrom(resolved, hint, projects);
         const matched =
-          project !== undefined &&
-          samePath(project.canonical, resolved.root) &&
+          resolution !== undefined &&
+          (resolution.worktree ||
+            projectRootMatchesScope(
+              projectScope(resolved.root, resolution.current.canonical),
+              resolution.current,
+            )) &&
           isSafeDesktopDirectory(resolved.root);
+        const currentId = resolution?.current.id;
+        const hintId = resolution?.project.id;
         workspace = {
           workspaceId,
           projectMatched: matched,
-          ...(project === undefined ? {} : { projectId: project.id }),
+          ...(currentId === undefined || resolution === undefined
+            ? {}
+            : {
+                projectId: currentId,
+                projectSource:
+                  resolution.current.id === resolution.project.id
+                    ? resolution.source
+                    : "project-list",
+                ...(hintId === undefined || hintId === currentId ? {} : { projectHintId: hintId }),
+                projectStale: resolution.stale,
+                projectAmbiguous: resolution.ambiguous,
+              }),
         };
+        if (resolution?.worktree === true) {
+          identityWarning =
+            "OpenCode maps this Git worktree to the repository project; the session directory is still exactly the workspace root.";
+        } else if (resolution?.stale === true) {
+          identityWarning =
+            "OpenCode returned an older project record for this directory; a handoff re-resolves the authoritative project from the created session.";
+        } else if (resolution?.ambiguous === true) {
+          identityWarning =
+            "OpenCode keeps multiple project records for this directory; a handoff validates the project returned by session creation.";
+        }
       } catch {
         workspace = { workspaceId, projectMatched: false };
       }
     }
 
     const warnings = [...probe.warnings];
+    if (identityWarning !== undefined) warnings.push(identityWarning);
     if (!detection.command) {
       warnings.push(
         "OpenCode Desktop executable was not detected; opening the desktop is unavailable.",
@@ -372,28 +442,256 @@ export class DesktopHandoffService {
     }
   }
 
-  private async requireProject(workspace: ResolvedWorkspace) {
-    const project = await this.gateway.resolveProject(workspace.root);
-    if (project === undefined || !samePath(project.canonical, workspace.root)) {
-      throw new BridgeError("The workspace is not open as an exact project in OpenCode Desktop.", {
+  private async listProjectsBestEffort(): Promise<readonly NativeProjectInfo[] | undefined> {
+    try {
+      return await this.gateway.listProjects();
+    } catch (error) {
+      this.logger?.debug("desktop project list failed", { reason: errorKind(error) });
+      return undefined;
+    }
+  }
+
+  private async resolveProjectFrom(
+    workspace: ResolvedWorkspace,
+    hint: NativeProjectInfo | undefined,
+    projects: readonly NativeProjectInfo[] | undefined,
+  ): Promise<ProjectResolution | undefined> {
+    const direct = resolveProjectIdentity(projects ?? [], workspace.root, hint);
+    if (direct !== undefined) return direct;
+    return this.resolveWorktreeProject(workspace, hint, projects);
+  }
+
+  private async resolveProjectHint(
+    workspace: ResolvedWorkspace,
+  ): Promise<ProjectResolution | undefined> {
+    const [hint, projects] = await Promise.all([
+      this.gateway.resolveProject(workspace.root),
+      this.listProjectsBestEffort(),
+    ]);
+    return this.resolveProjectFrom(workspace, hint, projects);
+  }
+
+  /**
+   * OpenCode assigns a Git worktree the same project id as its main working
+   * tree (the root commit) but reports the main repository's canonical path.
+   * The location hint therefore looks unrelated by path. Accept it only when
+   * the workspace's own root commit equals the hinted project id.
+   */
+  private async resolveWorktreeProject(
+    workspace: ResolvedWorkspace,
+    hint: NativeProjectInfo | undefined,
+    projects: readonly NativeProjectInfo[] | undefined,
+  ): Promise<ProjectResolution | undefined> {
+    if (hint === undefined) return undefined;
+    if (permissionFor(workspace, "git", "read") === "deny") return undefined;
+    if (this.resolveRootCommit === undefined) return undefined;
+
+    const record = projects?.find((entry) => entry.id === hint.id);
+    if (record !== undefined && record.vcs !== undefined && record.vcs !== "git") {
+      return undefined;
+    }
+
+    let root: string | undefined;
+    try {
+      root = await this.resolveRootCommit(workspace.id);
+    } catch {
+      root = undefined;
+    }
+    if (root === undefined || root.toLowerCase() !== hint.id.toLowerCase()) return undefined;
+
+    const project = record ?? hint;
+    return {
+      project,
+      current: project,
+      source: "location",
+      scope: "outside",
+      candidateCount: 1,
+      ambiguous: false,
+      stale: false,
+      worktree: true,
+    };
+  }
+
+  private async isWorktreeProject(
+    workspace: ResolvedWorkspace,
+    project: NativeProjectInfo,
+  ): Promise<boolean> {
+    if (project.vcs !== "git") return false;
+    if (permissionFor(workspace, "git", "read") === "deny") return false;
+    if (this.resolveRootCommit === undefined) return false;
+    let root: string | undefined;
+    try {
+      root = await this.resolveRootCommit(workspace.id);
+    } catch {
+      return false;
+    }
+    return root !== undefined && root.toLowerCase() === project.id.toLowerCase();
+  }
+
+  private async requireProject(workspace: ResolvedWorkspace): Promise<ProjectResolution> {
+    const resolution = await this.resolveProjectHint(workspace);
+    const current = resolution?.current;
+    if (
+      resolution === undefined ||
+      current === undefined ||
+      (!resolution.worktree &&
+        !projectRootMatchesScope(projectScope(workspace.root, current.canonical), current))
+    ) {
+      throw new BridgeError("The workspace could not be mapped to an OpenCode Desktop project.", {
         code: "DESKTOP_PROJECT_NOT_FOUND",
       });
     }
-    return project;
+    return resolution;
+  }
+
+  private async checkSessionProject(
+    workspace: ResolvedWorkspace,
+    session: NativeSessionInfo,
+    expected: ProjectResolution | undefined,
+  ): Promise<SessionProjectCheck> {
+    const expectedDirectory = await canonicalizeDesktopPath(workspace.root);
+    const actualDirectory = await canonicalizeDesktopPath(session.directory);
+    const directoryScope = compareDesktopPaths(actualDirectory, expectedDirectory);
+    const warnings: string[] = [];
+
+    let projects = await this.listProjectsBestEffort();
+    let project = projects?.find((entry) => entry.id === session.projectID);
+    let reResolved = false;
+    if (project === undefined && projects !== undefined && projects.length > 0) {
+      // One bounded re-resolution: a project record may be written just after
+      // the session itself (Git initialisation, first commit, Desktop restart).
+      reResolved = true;
+      projects = await this.listProjectsBestEffort();
+      project = projects?.find((entry) => entry.id === session.projectID);
+    }
+
+    const listUnavailable = projects === undefined || projects.length === 0;
+    const scope: ProjectScope =
+      project === undefined ? "outside" : projectScope(expectedDirectory, project.canonical);
+    const directOk = project === undefined ? false : projectRootMatchesScope(scope, project);
+    const worktreeOk =
+      project === undefined || directOk ? false : await this.isWorktreeProject(workspace, project);
+    const projectOk =
+      project !== undefined
+        ? directOk || worktreeOk
+        : listUnavailable && (expected === undefined || session.projectID === expected.project.id);
+
+    const changed = expected !== undefined && expected.project.id !== session.projectID;
+    const recoveryAttempted = changed || reResolved;
+
+    let recoveryResult: RecoveryResult;
+    if (directoryScope !== "same") {
+      recoveryResult = "unresolved";
+    } else if (projectOk) {
+      if (changed) {
+        recoveryResult = "adopted-created-project";
+        warnings.push(
+          "OpenCode reported a different project id than its location hint; the session was validated against the project list instead.",
+        );
+      } else if (listUnavailable) {
+        recoveryResult = "project-list-unavailable";
+        warnings.push(
+          "OpenCode did not expose its project list; the project id was verified against the session only.",
+        );
+      } else {
+        recoveryResult = "not-needed";
+      }
+      if (scope === "ancestor") {
+        warnings.push(
+          "The OpenCode project root is a parent of the workspace root (for example a Git repository root); the session directory is still exactly the workspace root.",
+        );
+      } else if (worktreeOk) {
+        warnings.push(
+          "The workspace is a Git worktree that shares the OpenCode project with its main working tree; the session directory is still exactly the workspace root.",
+        );
+      }
+    } else {
+      recoveryResult = "unresolved";
+    }
+
+    return {
+      session,
+      ...(project === undefined ? {} : { project }),
+      projectScope: scope,
+      directoryScope,
+      expectedDirectory,
+      actualDirectory,
+      worktree: worktreeOk,
+      expectedProjectId: expected?.project.id ?? session.projectID,
+      expectedProjectSource: expected?.source ?? "project-list",
+      actualProjectSource: project === undefined ? "session" : "project-list",
+      recoveryAttempted,
+      recoveryResult,
+      warnings,
+    };
+  }
+
+  private sessionMismatchError(
+    workspace: ResolvedWorkspace,
+    check: SessionProjectCheck,
+  ): BridgeError {
+    return new BridgeError("OpenCode created the session in an unexpected location or project.", {
+      code: "DESKTOP_WORKSPACE_MISMATCH",
+      details: {
+        errorCode: "DESKTOP_WORKSPACE_MISMATCH",
+        workspaceId: workspace.id,
+        expectedProjectId: check.expectedProjectId,
+        actualProjectId: check.session.projectID,
+        expectedDirectory: describeDirectoryForDiagnostics(
+          check.expectedDirectory,
+          check.expectedDirectory,
+        ),
+        actualDirectory: describeDirectoryForDiagnostics(
+          check.actualDirectory,
+          check.expectedDirectory,
+        ),
+        expectedDirectoryFingerprint: directoryFingerprint(check.expectedDirectory),
+        actualDirectoryFingerprint: directoryFingerprint(check.actualDirectory),
+        nativeSessionId: check.session.id,
+        projectResolutionSource: check.expectedProjectSource,
+        actualProjectResolutionSource: check.actualProjectSource,
+        recoveryAttempted: check.recoveryAttempted,
+        recoveryResult: check.recoveryResult,
+        mismatch: check.directoryScope === "same" ? "project" : "directory",
+      },
+    });
   }
 
   private async requireSession(
     workspace: ResolvedWorkspace,
     nativeSessionId: string,
-  ): Promise<NativeSessionInfo> {
+  ): Promise<SessionProjectCheck> {
     if (!NATIVE_SESSION_ID_PATTERN.test(nativeSessionId)) {
       throw new BridgeError("Native session id is invalid.", { code: "NATIVE_SESSION_NOT_FOUND" });
     }
     const session = await this.gateway.getSession(nativeSessionId);
-    if (!samePath(session.directory, workspace.root)) {
+    const expected = await this.resolveProjectHint(workspace);
+    const check = await this.checkSessionProject(workspace, session, expected);
+
+    if (check.directoryScope !== "same") {
       throw new BridgeError("The native session belongs to another workspace.", {
         code: "NATIVE_SESSION_INVALID",
+        details: {
+          workspaceId: workspace.id,
+          expectedProjectId: check.expectedProjectId,
+          actualProjectId: check.session.projectID,
+          expectedDirectory: describeDirectoryForDiagnostics(
+            check.expectedDirectory,
+            check.expectedDirectory,
+          ),
+          actualDirectory: describeDirectoryForDiagnostics(
+            check.actualDirectory,
+            check.expectedDirectory,
+          ),
+          nativeSessionId: check.session.id,
+          projectResolutionSource: check.expectedProjectSource,
+          recoveryAttempted: check.recoveryAttempted,
+          recoveryResult: check.recoveryResult,
+        },
       });
+    }
+    if (check.recoveryResult === "unresolved") {
+      throw this.sessionMismatchError(workspace, check);
     }
     if (session.parentID !== undefined) {
       throw new BridgeError("Child sessions cannot be used for Desktop handoff.", {
@@ -405,7 +703,7 @@ export class DesktopHandoffService {
         code: "NATIVE_SESSION_INVALID",
       });
     }
-    return session;
+    return check;
   }
 
   private requireRead(workspace: ResolvedWorkspace): void {
@@ -583,24 +881,43 @@ export class DesktopHandoffService {
     title: string,
     nativeSessionId: string,
     probe: DesktopProbeResult,
-  ): Promise<NativeSessionInfo> {
+  ): Promise<{ session: NativeSessionInfo; warnings: readonly string[] }> {
     if (probe.capabilities.nativeSessionCreate !== "supported") {
       throw unsupported(
         "This OpenCode Desktop version does not advertise native session creation.",
       );
     }
-    const project = await this.requireProject(workspace);
-    const session = await this.gateway.createSession({
+
+    // Resolve the project immediately before creation; never reuse a project id
+    // captured by an earlier handoff. OpenCode may change it after `git init`,
+    // the first commit, a worktree move or a Desktop restart.
+    const expected = await this.requireProject(workspace);
+    const directory = await canonicalizeDesktopPath(workspace.root);
+
+    const created = await this.gateway.createSession({
       id: nativeSessionId,
       title,
-      directory: workspace.root,
+      directory,
     });
-    if (!samePath(session.directory, workspace.root) || session.projectID !== project.id) {
-      throw new BridgeError("OpenCode created the session in an unexpected project.", {
-        code: "DESKTOP_WORKSPACE_MISMATCH",
-      });
+
+    const warnings: string[] = [];
+    let session = created;
+    try {
+      // Requirement: validate the persisted session, not only the create reply.
+      session = await this.gateway.getSession(created.id);
+    } catch (error) {
+      warnings.push(
+        "The created session could not be re-read; validation used the session-creation response.",
+      );
+      this.logger?.debug("desktop session re-read failed", { reason: errorKind(error) });
     }
-    return session;
+
+    const check = await this.checkSessionProject(workspace, session, expected);
+    if (check.directoryScope !== "same" || check.recoveryResult === "unresolved") {
+      throw this.sessionMismatchError(workspace, check);
+    }
+
+    return { session: check.session, warnings: [...warnings, ...check.warnings] };
   }
 
   private async enqueuePrompt(
@@ -650,7 +967,7 @@ export class DesktopHandoffService {
       confirmed: false,
       confirmation: "unavailable",
       warnings: [
-        "Navigation was requested, but OpenCode Desktop 2.4.4 does not expose a success acknowledgement.",
+        "Navigation was requested, but OpenCode 2.4.x does not expose a success acknowledgement.",
         "Confirm visually in Desktop before assuming the session is visible.",
       ],
     };
@@ -711,8 +1028,8 @@ export class DesktopHandoffService {
     if (request.nativeSessionId === undefined) {
       await this.requireProject(workspace);
     } else {
-      const session = await this.requireSession(workspace, request.nativeSessionId);
-      if (request.strategy === "native_queue" && sessionIsBusy(session)) {
+      const check = await this.requireSession(workspace, request.nativeSessionId);
+      if (request.strategy === "native_queue" && sessionIsBusy(check.session)) {
         throw new BridgeError("The native session is busy; wait for it to become idle.", {
           code: "NATIVE_SESSION_BUSY",
         });
@@ -785,16 +1102,20 @@ export class DesktopHandoffService {
           )
         : await this.requireSession(workspace, request.nativeSessionId);
 
-    const item = await this.enqueuePrompt(session, request.content);
+    const nativeSession = session.session;
+    const identityWarnings = session.warnings;
+
+    const item = await this.enqueuePrompt(nativeSession, request.content);
     let navigationRequested = false;
     const warnings = [
-      "OpenCode 2.4.4 does not support writing into an existing session's composer; the content is queued in the session inbox.",
+      ...identityWarnings,
+      "OpenCode 2.4.x does not support writing into an existing session's composer; the content is queued in the session inbox.",
       "The queued item is delivered the next time the session runs; remove it in Desktop if you do not want it.",
       "Navigation was requested but cannot be confirmed by a public API.",
     ];
     if (request.openInDesktop) {
       try {
-        const opened = await this.openSession(workspace, session.id);
+        const opened = await this.openSession(workspace, nativeSession.id);
         navigationRequested = opened.navigationRequested;
       } catch (error) {
         warnings.push(
@@ -818,7 +1139,7 @@ export class DesktopHandoffService {
         desktopOpened: false,
       },
       warnings,
-      { nativeSessionId: session.id, messageId: item.id },
+      { nativeSessionId: nativeSession.id, messageId: item.id },
     );
     this.store.write(record);
     return { result: this.resultFromRecord(record), record };
@@ -1009,12 +1330,17 @@ export class DesktopHandoffService {
 
       const id = stableSessionId(workspace.id, sha256(title), input.idempotencyKey ?? randomUUID());
       let session: NativeSessionInfo;
+      let warnings: readonly string[] = [];
       try {
-        session = await this.requireSession(workspace, id);
+        const existing = await this.requireSession(workspace, id);
+        session = existing.session;
+        warnings = existing.warnings;
       } catch (error) {
         if (!(error instanceof BridgeError && error.code === "NATIVE_SESSION_NOT_FOUND"))
           throw error;
-        session = await this.createNativeSession(workspace, title, id, probe);
+        const created = await this.createNativeSession(workspace, title, id, probe);
+        session = created.session;
+        warnings = created.warnings;
       }
 
       return {
@@ -1022,6 +1348,7 @@ export class DesktopHandoffService {
         workspaceId: workspace.id,
         title: session.title ?? title,
         createdAt: sessionCreatedAt(session, nowIso(this.now)),
+        warnings,
         executionTriggered: false,
       };
     });
@@ -1044,7 +1371,7 @@ export class DesktopHandoffService {
         const title =
           input.contentType === "plan" ? "Desktop handoff plan" : "Desktop handoff prompt";
         const warnings = [
-          "OpenCode 2.4.4 has no public API for reading or overwriting an existing session's composer draft.",
+          "OpenCode 2.4.x has no public API for reading or overwriting an existing session's composer draft.",
         ];
         const record = this.record(
           {
@@ -1198,7 +1525,7 @@ export class DesktopHandoffService {
       }
 
       if (input.overwriteDraft && input.nativeSessionId !== undefined) {
-        throw unsupported("OpenCode 2.4.4 cannot overwrite an existing session's composer draft.");
+        throw unsupported("OpenCode 2.4.x cannot overwrite an existing session's composer draft.");
       }
 
       const attempt = await this.performHandoff({
@@ -1250,7 +1577,8 @@ export class DesktopHandoffService {
       });
     }
 
-    const session = await this.requireSession(workspace, nativeSessionId);
+    const check = await this.requireSession(workspace, nativeSessionId);
+    const session = check.session;
     const inbox = await this.gateway.listInbox(session.id);
     const limit = Math.min(Math.max(input.limit ?? 20, 1), HANDOFF_MAX_MESSAGES);
     let messages: NativeMessage[] | undefined;

@@ -432,7 +432,7 @@ const openCodeAgentBaseSchema = z
       )
       .default(""),
     mode: z.enum(["plan", "build"]).default("plan"),
-    timeoutMs: z.number().int().min(10_000).max(1_800_000).default(600_000),
+    timeoutMs: z.number().int().min(10_000).max(7_200_000).default(600_000),
     maxOutputBytes: z.number().int().min(1024).max(4_194_304).default(1_048_576),
     maxConcurrent: z.number().int().min(1).max(4).default(1),
   })

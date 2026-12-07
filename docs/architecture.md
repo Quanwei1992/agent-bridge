@@ -1,8 +1,8 @@
-# Architecture (v0.8.0)
+# Architecture (v0.8.1)
 
-This document describes the structures and decisions **implemented in Agent Bridge 0.8.0** (Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice, a limited **local Web UI** slice, an optional **Windows tray** companion, and the **installer/Setup/live-reload** slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
+This document describes the structures and decisions **implemented in Agent Bridge 0.8.1** (the v0.8.0 Phase 1 foundation, file-backed tasks and Bridge-managed sessions, a **partial** Desktop Handoff slice with dynamic project identity resolution, a limited **local Web UI** slice, an optional **Windows tray** companion, and the **installer/Setup/live-reload** slice). Future phases are explicitly marked as "future" and are not part of the current API. Configuration is v6; there is no SQLite.
 
-Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.4 does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked.
+Desktop Handoff intentionally reuses the **running OpenCode Desktop background service** instead of starting an isolated server. It creates native sessions and queues non-inference input; OpenCode Desktop 2.4.x does not expose composer-draft write or navigation confirmation, so those capabilities are reported as unsupported and never faked. Project identity is resolved dynamically per handoff from the created session and `GET /api/project`; the `/api/location` hint is advisory because it can remain stale after `git init` or the first commit.
 
 ## 1. Context and Goals
 
@@ -260,9 +260,12 @@ agent_native_session_handoff
   │
   ├─ workspaceManager.require + desktop permissions/approval
   ├─ discover official local Service (state file -> Basic auth -> /api/info)
-  ├─ map workspace root to exact OpenCode project (/api/location)
+  ├─ canonicalize workspace root
+  ├─ read /api/location hint + /api/project (hint is never authoritative)
   ├─ native_queue (default):
-  │    ├─ POST /api/session (client id, title, location); no inference
+  │    ├─ POST /api/session (client id, title, canonical location); no inference
+  │    ├─ GET /api/session/{id}: validate directory and project mapping
+  │    │    └─ mismatch -> block the queue write, return diagnostics + session id
   │    ├─ POST /api/session/{id}/prompt {resume:false, delivery:"queue"}
   │    ├─ launch Desktop with opencode://session/<id> (request only)
   │    └─ record handoff metadata (no prompt text)
@@ -272,7 +275,7 @@ agent_native_session_handoff
        └─ write .agent-bridge/handoffs/<id>.md when filesystem.write=allow
 ```
 
-`desktopOpened` is always false unless a future public acknowledgement exists. `agent_native_session_info` reads only bounded assistant text/tool names and inbox counts; it never returns user prompts or tool arguments. See `docs/mcp-tools.md` section 35 for the full capability boundary.
+`desktopOpened` is always false unless a future public acknowledgement exists. `agent_native_session_info` reads only bounded assistant text/tool names and inbox counts; it never returns user prompts or tool arguments. See `docs/mcp-tools.md` section 35 for the full capability boundary and `docs/opencode-adapter.md` section 8.1 for dynamic project identity resolution.
 
 ### 2.8 Workspace Context Flow
 
@@ -942,12 +945,14 @@ The journal makes failures identifiable and recoverable, but it does not provide
 - Under Bun 1.3.10, `runtime.node` is the Node-compatible version emulated by Bun, not the host Node version.
 - The macOS/Linux configuration/path/Agent logic has unit tests, but no full runtime smoke test; Windows is the primary platform.
 - Tool schema JSON is approximately 59.5 KB for 27 tools and 70.9 KB for 33 tools, above the earlier 35 KB target; that target is not met.
-- Desktop Handoff cannot write an existing native session's composer draft or confirm navigation on OpenCode Desktop 2.4.4. Native `ses_` ids are bearer handles. The native queue is not a draft and will be delivered the next time the session runs. The experimental new-session deep link puts full content in a URL and is disabled by default.
+- Desktop Handoff cannot write an existing native session's composer draft or confirm navigation on OpenCode Desktop 2.4.x. Native `ses_` ids are bearer handles. The native queue is not a draft and will be delivered the next time the session runs. The experimental new-session deep link puts full content in a URL and is disabled by default. OpenCode project ids can change after `git init`/the first commit, and the loaded location cache can stay stale; Bridge resolves the project from the created session and `GET /api/project` instead of trusting the location hint.
 
 ## 17. Desktop Handoff Design Record
 
 **Decision**: connect to the running OpenCode Desktop background service using its official state discovery file and HTTP Basic auth. Create native sessions with `POST /api/session`; queue non-inference input with `POST /api/session/{id}/prompt` using `resume:false` and `delivery:"queue"`; request navigation with `opencode://session/<id>`. Never start an isolated `opencode serve` instance, never modify `drafts.sqlite`, and never simulate keyboard/mouse input.
 
-**Why**: this preserves the user's current Desktop environment, model/agent selection, and manual execution. The queue path is the only public 2.4.4 API that stores pending user input without starting the model.
+**Why**: this preserves the user's current Desktop environment, model/agent selection, and manual execution. The queue path is the only public 2.4.x API that stores pending user input without starting the model.
 
-**Consequences**: OpenCode 2.4.4 does not expose composer-draft write for an existing session or navigation confirmation. `desktopOpened` remains false/unconfirmed, and `agent_native_session_set_draft` returns `queued_input`, not `composer_draft`. Full compliance requires an upstream `draft.write`/`openSession` acknowledgement API or a Desktop extension. The experimental `new-session` deep link can prefill a new draft tab but is disabled by default because it puts full content in a URL and does not create a native session/title.
+**Consequences**: OpenCode 2.4.x does not expose composer-draft write for an existing session or navigation confirmation. `desktopOpened` remains false/unconfirmed, and `agent_native_session_set_draft` returns `queued_input`, not `composer_draft`. Full compliance requires an upstream `draft.write`/`openSession` acknowledgement API or a Desktop extension. The experimental `new-session` deep link can prefill a new draft tab but is disabled by default because it puts full content in a URL and does not create a native session/title.
+
+**Project identity**: the location hint is advisory. OpenCode 2.4.5 can keep a stale loaded location after `git init`/the first commit and can keep duplicate project records for one canonical directory. Bridge creates the session with an explicit canonical directory, re-reads it, and validates `session.projectID` through `GET /api/project` plus the session directory. Verified live against Desktop 2.4.5 with a Git-initialized workspace that had two project records: the handoff succeeded in the root-commit project, queued exactly one inbox item, kept `executionTriggered: false`, and an idempotent replay returned the same handoff and session without a second queue item. A directory or project mismatch blocks the queue write and returns the created session id with `recoveryAttempted`/`recoveryResult` diagnostics. Bridge does not reload or evict OpenCode locations automatically.

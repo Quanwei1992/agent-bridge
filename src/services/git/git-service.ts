@@ -718,6 +718,33 @@ export class GitService {
     };
   }
 
+  /**
+   * Root commit OID of the workspace's Git repository. Desktop Handoff uses it
+   * to recognize an OpenCode project shared by a Git worktree, where the
+   * project canonical points at the main working tree but the project id is the
+   * shared root commit. Returns `undefined` for a non-repository, a repository
+   * without commits, a nested workspace, or when `git.read` is denied.
+   *
+   * This is an internal read-only metadata query; it is not exposed as an MCP
+   * tool and follows the same fixed-argument, sanitized-environment rules.
+   */
+  async rootCommit(workspaceId: string): Promise<string | undefined> {
+    try {
+      const { workspace, emptyTree } = await this.prepare(workspaceId);
+      const result = await this.runGit(
+        workspace,
+        this.baseArgs(emptyTree, ["rev-list", "--max-parents=0", "HEAD"]),
+        1024,
+        1024,
+      );
+      if (result.timedOut || result.stdoutTruncated || result.exitCode !== 0) return undefined;
+      const oid = result.stdout.split("\n")[0]?.trim() ?? "";
+      return /^[0-9a-f]{40,64}$/i.test(oid) ? oid.toLowerCase() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private async prepare(
     workspaceId: string,
   ): Promise<{ workspace: ResolvedWorkspace; emptyTree: string }> {

@@ -143,6 +143,7 @@ export function createBridgeServices(
         store: new FileHandoffStore({ dataDir, logger }),
         logger,
         env,
+        resolveRootCommit: (workspaceId) => gitService.rootCommit(workspaceId),
         sensitiveEnvNames: [config.server.authTokenEnv, "CONTROL_PLANE_API_KEY"],
       })
     : undefined;

@@ -128,6 +128,27 @@ function parseSession(value: unknown): NativeSessionInfo {
   };
 }
 
+function parseProject(value: unknown): NativeProjectInfo | undefined {
+  const project = record(value);
+  if (project === undefined) return undefined;
+  const id = stringField(project, "id");
+  const canonical = stringField(project, "canonical");
+  if (id === undefined || canonical === undefined) return undefined;
+  const time = record(project.time);
+  const updatedAt = time === undefined ? undefined : numberField(time, "updated");
+  return {
+    id,
+    canonical,
+    ...(stringField(project, "name") === undefined
+      ? {}
+      : { name: stringField(project, "name") as string }),
+    ...(stringField(project, "vcs") === undefined
+      ? {}
+      : { vcs: stringField(project, "vcs") as string }),
+    ...(updatedAt === undefined ? {} : { updatedAt }),
+  };
+}
+
 function parseAssistantMessages(value: unknown): NativeMessagePage {
   const body = record(value);
   const items = body === undefined ? undefined : arrayField(body, "data");
@@ -489,18 +510,35 @@ export class OpenCodeServerClient implements DesktopGateway {
 
     const body = record(value);
     const project = body === undefined ? undefined : record(body.project);
-    const id = project === undefined ? undefined : stringField(project, "id");
-    const canonical = project === undefined ? undefined : stringField(project, "canonical");
-    if (id === undefined || canonical === undefined) {
+    const parsed = parseProject(project);
+    if (parsed === undefined) {
       throw failed("DESKTOP_INVALID_RESPONSE", "OpenCode returned an invalid project response.");
     }
-    return {
-      id,
-      canonical,
-      ...(stringField(project, "name") === undefined
-        ? {}
-        : { name: stringField(project, "name") as string }),
-    };
+    return parsed;
+  }
+
+  async listProjects(): Promise<readonly NativeProjectInfo[]> {
+    let value: unknown;
+    try {
+      value = await this.request("GET", "/api/project");
+    } catch (error) {
+      // Older releases may not expose the project list. Session creation still
+      // works; validation then falls back to the location/project id it saw.
+      if (error instanceof BridgeError && error.code === "DESKTOP_NOT_FOUND") return [];
+      throw error;
+    }
+
+    const items = Array.isArray(value) ? value : arrayField(value, "data");
+    if (items === undefined) {
+      throw failed("DESKTOP_INVALID_RESPONSE", "OpenCode returned an invalid project list.");
+    }
+
+    const projects: NativeProjectInfo[] = [];
+    for (const item of items) {
+      const project = parseProject(item);
+      if (project !== undefined) projects.push(project);
+    }
+    return projects;
   }
 
   async createSession(input: {
